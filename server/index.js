@@ -1,10 +1,11 @@
 import "dotenv/config";
 import express from "express";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const app = express();
-const PORT = Number(process.env.PORT || 8787);
+const PORT = Number(process.env.PORT || 3000);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim();
@@ -285,7 +286,8 @@ app.get("/api/schedule", async (req, res) => {
     }
   }));
   res.set("Cache-Control", "public, max-age=60");
-  res.json({ items: days.flat().sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)), country, days: count });
+  const items = uniqueItems(days.flat()).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  res.json({ items, country, days: count });
 });
 
 app.get("/api/episodes/tvmaze/:id", async (req, res) => {
@@ -376,6 +378,24 @@ if (process.env.NODE_ENV === "production") {
   app.get("*", (req, res, next) => {
     if (req.path.startsWith("/api/")) return next();
     res.sendFile(path.join(distDir, "index.html"));
+  });
+} else {
+  const { createServer: createViteServer } = await import("vite");
+  const vite = await createViteServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: "spa"
+  });
+  app.use(vite.middlewares);
+  app.use("*", async (req, res, next) => {
+    if (req.originalUrl.startsWith("/api/")) return next();
+    try {
+      let template = await fs.promises.readFile(path.resolve(rootDir, "index.html"), "utf-8");
+      template = await vite.transformIndexHtml(req.originalUrl, template);
+      res.status(200).set({ "Content-Type": "text/html" }).end(template);
+    } catch (e) {
+      vite.ssrFixStacktrace(e);
+      next(e);
+    }
   });
 }
 
