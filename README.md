@@ -1,0 +1,102 @@
+# Media Ledger
+
+**Your personal screenlog.** Track films, television series and anime in one responsive library, with episode progress, release calendars, search and local backups.
+
+Media Ledger has grown from an anime dashboard into a cross-media tracker designed to be demo-ready, extensible and transparent about its data sources.
+
+## Highlights
+
+- One library for movies, live-action and animated television, and anime.
+- Discovery and search using metadata from TMDB, TVmaze and Jikan.
+- Episode release calendar grouped by day, with region selection and week navigation.
+- Episode guides for TVmaze series and TMDB seasons; episode progress can also be adjusted manually.
+- Watching, want-to-watch, completed and on-hold statuses, plus personal scores and notes.
+- Local-first library stored in the browser, with JSON import and export backups.
+- Responsive interface, accessible buttons and filters, loading and empty states.
+- Server-side TMDB credential handling; the secret is not exposed in the browser bundle.
+- Sample content fallback so the interface remains presentable when providers are offline.
+
+## Stack
+
+- React 18 + Vite
+- Express 4 and Node.js 20+
+- TVmaze public API for schedules and TV episode guides
+- Jikan API (MyAnimeList community API) for anime search and rankings
+- TMDB API for films and extended TV metadata (optional credential)
+- Browser localStorage for personal tracking
+
+## Quick start
+
+Requirements: Node.js 20 or newer and npm.
+
+    npm install
+    cp .env.example .env
+    npm run dev
+
+Vite serves the interface at http://localhost:5173 and proxies /api to Express at http://localhost:8787. TVmaze and Jikan can be used without API credentials. TMDB-backed film discovery and TMDB episode endpoints require a credential.
+
+### Enable TMDB
+
+1. Create a TMDB account and request an API credential from account settings.
+2. Copy .env.example to .env.
+3. Set either TMDB_API_KEY (v3 API key) or TMDB_ACCESS_TOKEN (v4 read access token).
+4. Restart npm run dev.
+
+Never put the real credential in src/, commit it, or expose it through a VITE_ variable. The Express adapter adds it server-side.
+
+### Production build
+
+    npm run build
+    npm start
+
+Set NODE_ENV=production to serve the built dist folder and API from the same origin. PORT overrides the server port (default 8787).
+
+## API routes
+
+| Route | Description |
+| --- | --- |
+| GET /api/health | Provider and server status |
+| GET /api/discover?type=all\|movie\|tv\|anime | Cross-provider discovery |
+| GET /api/search?q=...&type=all\|movie\|tv\|anime | Search supported providers |
+| GET /api/schedule?date=YYYY-MM-DD&country=US&days=7 | Episode schedule; up to 14 days |
+| GET /api/details/:provider/:id | Normalized title details |
+| GET /api/episodes/tvmaze/:id | TVmaze episode list |
+| GET /api/episodes/tmdb/:id?season=1 | TMDB season episode list |
+
+Media items retain a provider and source ID so metadata adapters can be updated without rewriting the UI.
+
+## Data and privacy
+
+- The watchlist, progress and private notes are stored in this browser. There is no login, analytics SDK, cloud sync or application database in this version.
+- Clearing browser data may erase the library; use Settings & data → Export backup regularly.
+- JSON import merges entries by media ID. Matching titles from different providers may remain separate because they have different provider IDs.
+- The application requests third-party metadata. Availability, rate limits, regional data and uptime are outside this project's control.
+
+## Exhibit checklist
+
+- [ ] Run npm install and npm run dev; check provider health.
+- [ ] Test Movies, TV Shows and Anime filters.
+- [ ] Search for a title in each format.
+- [ ] Add a title, change its status, score and episode progress.
+- [ ] Open a TV series episode guide and mark a watched episode.
+- [ ] Switch release-calendar date and region.
+- [ ] Export then import a JSON backup.
+- [ ] Configure TMDB before presenting the live film catalogue.
+- [ ] Test the final demo using the exact screen and network planned for the exhibit.
+
+## Attribution
+
+Media Ledger is an independent community project and is not affiliated with TMDB, TVmaze or MyAnimeList.
+
+- TMDB API: https://developer.themoviedb.org/docs
+- TVmaze API: https://www.tvmaze.com/api
+- Jikan API: https://docs.api.jikan.moe/
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Follow each provider's current attribution, branding and API terms before public deployment.
+
+## Known boundaries
+
+- No account system or cloud sync yet; data is browser-local.
+- The release calendar tracks episode air dates, not streaming-platform availability.
+- TMDB is optional to keep initial setup approachable; configure it for live movie discovery.
+- Providers may rate-limit or temporarily fail. A missing result does not prove a title does not exist.

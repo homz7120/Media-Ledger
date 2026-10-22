@@ -1,0 +1,390 @@
+import "dotenv/config";
+import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const app = express();
+const PORT = Number(process.env.PORT || 8787);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim();
+const TMDB_ACCESS_TOKEN = process.env.TMDB_ACCESS_TOKEN?.trim();
+const hasTMDB = Boolean(TMDB_API_KEY || TMDB_ACCESS_TOKEN);
+
+app.disable("x-powered-by");
+app.use(express.json({ limit: "100kb" }));
+
+const stripHtml = (value = "") =>
+  String(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+
+async function getJson(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(12000),
+    headers: { Accept: "application/json", ...(options.headers || {}) }
+  });
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    const error = new Error(`Provider request failed (${response.status}).`);
+    error.status = response.status;
+    error.providerBody = body.slice(0, 300);
+    throw error;
+  }
+  return response.json();
+}
+
+async function tmdb(pathname, query = {}) {
+  if (!hasTMDB) {
+    const error = new Error("TMDB is not configured. Add TMDB_API_KEY or TMDB_ACCESS_TOKEN to .env.");
+    error.status = 503;
+    error.code = "TMDB_NOT_CONFIGURED";
+    throw error;
+  }
+
+  const url = new URL(`https://api.themoviedb.org/3${pathname}`);
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+  }
+  const headers = {};
+  if (TMDB_ACCESS_TOKEN) headers.Authorization = `Bearer ${TMDB_ACCESS_TOKEN}`;
+  else url.searchParams.set("api_key", TMDB_API_KEY);
+  return getJson(url, { headers });
+}
+
+function normaliseTMDB(item, fallbackType = "tv") {
+  if (!item) return null;
+  const mediaType = item.media_type === "person" ? fallbackType : (item.media_type || fallbackType);
+  const id = String(item.id);
+  const image = (path, size = "w500") => path ? `https://image.tmdb.org/t/p/${size}${path}` : null;
+  return {
+    id: `tmdb-${mediaType}-${id}`,
+    sourceId: id,
+    provider: "tmdb",
+    mediaType: mediaType === "movie" ? "movie" : mediaType === "tv" ? "tv" : fallbackType,
+    title: item.title || item.name || "Untitled",
+    originalTitle: item.original_title || item.original_name || "",
+    year: (item.release_date || item.first_air_date || "").slice(0, 4),
+    date: item.release_date || item.first_air_date || null,
+    overview: item.overview || "",
+    poster: image(item.poster_path),
+    backdrop: image(item.backdrop_path, "w1280"),
+    rating: Number(item.vote_average || 0),
+    voteCount: Number(item.vote_count || 0),
+    genres: Array.isArray(item.genre_ids) ? item.genre_ids : (item.genres || []).map((g) => g.name),
+    url: `https://www.themoviedb.org/${mediaType}/${id}`,
+    status: item.status || "",
+    runtime: item.runtime || null,
+    seasons: item.number_of_seasons || null,
+    episodes: item.number_of_episodes || null,
+    network: item.networks?.[0]?.name || ""
+  };
+}
+
+function normaliseTVMaze(show) {
+  if (!show) return null;
+  const image = show.image?.original || show.image?.medium || null;
+  return {
+    id: `tvmaze-${show.id}`,
+    sourceId: String(show.id),
+    provider: "tvmaze",
+    mediaType: "tv",
+    title: show.name || "Untitled series",
+    originalTitle: show.name || "",
+    year: (show.premiered || "").slice(0, 4),
+    date: show.premiered || null,
+    overview: stripHtml(show.summary || ""),
+    poster: image,
+    backdrop: image,
+    rating: Number(show.rating?.average || 0),
+    voteCount: 0,
+    genres: show.genres || [],
+    url: show.url || `https://www.tvmaze.com/shows/${show.id}`,
+    status: show.status || "",
+    runtime: show.averageRuntime || show.runtime || null,
+    seasons: null,
+    episodes: null,
+    network: show.network?.name || show.webChannel?.name || "",
+    schedule: show.schedule || { days: [], time: "" }
+  };
+}
+
+function normaliseJikan(anime) {
+  if (!anime) return null;
+  const image = anime.images?.webp?.large_image_url || anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || null;
+  return {
+    id: `jikan-${anime.mal_id}`,
+    sourceId: String(anime.mal_id),
+    provider: "jikan",
+    mediaType: "anime",
+    title: anime.title_english || anime.title || "Untitled anime",
+    originalTitle: anime.title_japanese || "",
+    year: String(anime.year || anime.aired?.prop?.from?.year || ""),
+    date: anime.aired?.from || null,
+    overview: anime.synopsis || "",
+    poster: image,
+    backdrop: null,
+    rating: Number(anime.score || 0),
+    voteCount: Number(anime.scored_by || 0),
+    genres: (anime.genres || []).map((genre) => genre.name),
+    url: anime.url || `https://myanimelist.net/anime/${anime.mal_id}`,
+    status: anime.status || "",
+    runtime: anime.duration || "",
+    seasons: null,
+    episodes: anime.episodes ?? null,
+    network: anime.studios?.map((studio) => studio.name).join(", ") || ""
+  };
+}
+
+const uniqueItems = (items) => {
+  const seen = new Set();
+  return items.filter((item) => {
+    if (!item || seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+};
+
+async function safeProvider(label, promise) {
+  try {
+    return { label, items: await promise, error: null };
+  } catch (error) {
+    return { label, items: [], error: error.message || "Provider unavailable" };
+  }
+}
+
+async function tmdbTrending(type = "all") {
+  if (!hasTMDB) return [];
+  const result = await tmdb(`/trending/${["movie", "tv", "all"].includes(type) ? type : "all"}/week`, { language: "en-US", page: 1 });
+  return (result.results || []).map((item) => normaliseTMDB(item, type === "movie" ? "movie" : "tv"));
+}
+
+async function tvmazePopular() {
+  const shows = await getJson("https://api.tvmaze.com/shows?page=0");
+  return (Array.isArray(shows) ? shows : [])
+    .filter((show) => show?.name)
+    .sort((a, b) => Number(b.rating?.average || 0) - Number(a.rating?.average || 0))
+    .slice(0, 18)
+    .map(normaliseTVMaze);
+}
+
+async function jikanTop() {
+  const result = await getJson("https://api.jikan.moe/v4/top/anime?filter=airing&limit=18");
+  return (result.data || []).map(normaliseJikan);
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    tmdbConfigured: hasTMDB,
+    providers: { tvmaze: true, jikan: true, tmdb: hasTMDB },
+    appVersion: "2.0.0"
+  });
+});
+
+app.get("/api/discover", async (req, res) => {
+  const type = ["all", "movie", "tv", "anime"].includes(req.query.type) ? req.query.type : "all";
+  const tasks = [];
+
+  if (type === "all" || type === "movie") {
+    tasks.push(safeProvider("tmdb-movies", type === "movie" ? tmdbTrending("movie") : tmdbTrending("movie")));
+  }
+  if (type === "all" || type === "tv") {
+    tasks.push(safeProvider("tmdb-tv", tmdbTrending("tv")));
+    tasks.push(safeProvider("tvmaze", tvmazePopular()));
+  }
+  if (type === "all" || type === "anime") {
+    tasks.push(safeProvider("jikan", jikanTop()));
+  }
+
+  const results = await Promise.all(tasks);
+  const items = uniqueItems(results.flatMap((entry) => entry.items));
+  res.set("Cache-Control", "public, max-age=120");
+  res.json({
+    items,
+    tmdbConfigured: hasTMDB,
+    providers: results.map(({ label, error, items: providerItems }) => ({
+      id: label,
+      available: !error,
+      count: providerItems.length,
+      message: error
+    }))
+  });
+});
+
+app.get("/api/search", async (req, res) => {
+  const query = String(req.query.q || "").trim().slice(0, 120);
+  const type = ["all", "movie", "tv", "anime"].includes(req.query.type) ? req.query.type : "all";
+  if (!query) return res.json({ items: [], tmdbConfigured: hasTMDB, providers: [] });
+
+  const tasks = [];
+  if (type === "all" || type === "movie" || type === "tv") {
+    if (hasTMDB) {
+      const tmdbType = type === "movie" ? "movie" : type === "tv" ? "tv" : "multi";
+      tasks.push(safeProvider("tmdb", tmdb(`/search/${tmdbType}`, { query, include_adult: false, language: "en-US", page: 1 })
+        .then((result) => (result.results || []).filter((item) => item.media_type !== "person").map((item) => normaliseTMDB(item, tmdbType === "movie" ? "movie" : "tv")))));
+    } else {
+      tasks.push(Promise.resolve({ label: "tmdb", items: [], error: "Add a TMDB credential to search films and its catalogue." }));
+    }
+  }
+
+  if (type === "all" || type === "tv") {
+    tasks.push(safeProvider("tvmaze", getJson(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`)
+      .then((result) => (result || []).map((entry) => normaliseTVMaze(entry.show)))));
+  }
+  if (type === "all" || type === "anime") {
+    tasks.push(safeProvider("jikan", getJson(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&limit=12&sfw=true`)
+      .then((result) => (result.data || []).map(normaliseJikan))));
+  }
+
+  const results = await Promise.all(tasks);
+  res.set("Cache-Control", "public, max-age=60");
+  res.json({
+    items: uniqueItems(results.flatMap((entry) => entry.items)),
+    tmdbConfigured: hasTMDB,
+    providers: results.map(({ label, error, items }) => ({ id: label, available: !error, count: items.length, message: error }))
+  });
+});
+
+app.get("/api/schedule", async (req, res) => {
+  const country = String(req.query.country || "US").toUpperCase().slice(0, 2);
+  const startValue = String(req.query.date || new Date().toISOString().slice(0, 10));
+  const start = new Date(`${startValue}T12:00:00Z`);
+  if (Number.isNaN(start.getTime())) return res.status(400).json({ error: "Invalid date. Use YYYY-MM-DD." });
+  const count = Math.min(Math.max(Number(req.query.days || 7), 1), 14);
+  const dates = Array.from({ length: count }, (_, index) => {
+    const date = new Date(start);
+    date.setUTCDate(start.getUTCDate() + index);
+    return date.toISOString().slice(0, 10);
+  });
+  const days = await Promise.all(dates.map(async (date) => {
+    const url = new URL("https://api.tvmaze.com/schedule");
+    url.searchParams.set("date", date);
+    if (country !== "XX") url.searchParams.set("country", country);
+    try {
+      const episodes = await getJson(url);
+      return (episodes || []).map((episode) => ({
+        id: `schedule-${episode.id}`,
+        sourceId: String(episode.id),
+        provider: "tvmaze",
+        mediaType: "tv",
+        title: episode.show?.name || "Untitled series",
+        episodeTitle: episode.name || "Episode",
+        season: episode.season || null,
+        episode: episode.number || null,
+        date: episode.airdate || date,
+        time: episode.airtime || "",
+        network: episode.show?.network?.name || episode.show?.webChannel?.name || "",
+        poster: episode.show?.image?.medium || null,
+        overview: stripHtml(episode.summary || ""),
+        showId: String(episode.show?.id || ""),
+        url: episode.show?.url || "https://www.tvmaze.com/"
+      }));
+    } catch {
+      return [];
+    }
+  }));
+  res.set("Cache-Control", "public, max-age=60");
+  res.json({ items: days.flat().sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)), country, days: count });
+});
+
+app.get("/api/episodes/tvmaze/:id", async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid series ID." });
+  try {
+    const episodes = await getJson(`https://api.tvmaze.com/shows/${req.params.id}/episodes`);
+    res.json({
+      items: (episodes || []).map((episode) => ({
+        id: String(episode.id),
+        name: episode.name || "Episode",
+        season: episode.season || 1,
+        number: episode.number || 0,
+        date: episode.airdate || null,
+        summary: stripHtml(episode.summary || ""),
+        runtime: episode.runtime || null
+      }))
+    });
+  } catch (error) {
+    res.status(error.status || 502).json({ error: "Could not load episode guide from TVmaze." });
+  }
+});
+
+app.get("/api/episodes/tmdb/:id", async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid series ID." });
+  const season = Math.max(1, Number(req.query.season || 1));
+  try {
+    const result = await tmdb(`/tv/${req.params.id}/season/${season}`, { language: "en-US" });
+    res.json({
+      items: (result.episodes || []).map((episode) => ({
+        id: String(episode.id),
+        name: episode.name || "Episode",
+        season: episode.season_number || season,
+        number: episode.episode_number || 0,
+        date: episode.air_date || null,
+        summary: stripHtml(episode.overview || ""),
+        runtime: episode.runtime || null
+      }))
+    });
+  } catch (error) {
+    res.status(error.status || 502).json({ error: error.code === "TMDB_NOT_CONFIGURED" ? error.message : "Could not load the TMDB episode guide." });
+  }
+});
+
+app.get("/api/details/:provider/:id", async (req, res) => {
+  const { provider, id } = req.params;
+  if (!/^\d+$/.test(id)) return res.status(400).json({ error: "Invalid title ID." });
+  try {
+    let item;
+    if (provider === "tvmaze") {
+      item = normaliseTVMaze(await getJson(`https://api.tvmaze.com/shows/${id}`));
+    } else if (provider === "jikan") {
+      const result = await getJson(`https://api.jikan.moe/v4/anime/${id}/full`);
+      item = normaliseJikan(result.data);
+      if (item && result.data) {
+        item.studios = (result.data.studios || []).map((studio) => studio.name);
+        item.themes = (result.data.themes || []).map((theme) => theme.name);
+        item.season = result.data.season || "";
+        item.source = result.data.source || "";
+        item.episodes = result.data.episodes ?? item.episodes;
+      }
+    } else if (provider === "tmdb") {
+      const type = req.query.mediaType === "movie" ? "movie" : "tv";
+      const result = await tmdb(`/${type}/${id}`, { language: "en-US" });
+      item = normaliseTMDB({ ...result, media_type: type }, type);
+      if (item && result) {
+        item.tagline = result.tagline || "";
+        item.genres = (result.genres || []).map((genre) => genre.name);
+        item.runtime = result.runtime || result.episode_run_time?.[0] || null;
+        item.seasons = result.number_of_seasons || null;
+        item.episodes = result.number_of_episodes || null;
+        item.createdBy = (result.created_by || []).map((person) => person.name);
+        item.network = (result.networks || []).map((network) => network.name).join(", ");
+      }
+    } else {
+      return res.status(400).json({ error: "Unknown metadata provider." });
+    }
+    if (!item) return res.status(404).json({ error: "Title not found." });
+    res.set("Cache-Control", "public, max-age=180");
+    res.json({ item });
+  } catch (error) {
+    res.status(error.status || 502).json({ error: error.message || "Could not load title details." });
+  }
+});
+
+if (process.env.NODE_ENV === "production") {
+  const distDir = path.join(rootDir, "dist");
+  app.use(express.static(distDir, { maxAge: "1h", index: false }));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api/")) return next();
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+}
+
+app.use((err, _req, res, _next) => {
+  console.error("[Media Ledger API]", err.message);
+  res.status(err.status || 500).json({ error: "Something went wrong while contacting a metadata provider." });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Media Ledger API listening on http://localhost:${PORT}`);
+  if (!hasTMDB) console.log("TMDB is not configured. TVmaze + Jikan remain available; add a TMDB credential to enable movie discovery.");
+});
