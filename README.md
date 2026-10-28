@@ -35,6 +35,19 @@ Requirements: Node.js 20 or newer and npm.
 
 Vite serves the interface at http://localhost:5173 and proxies /api to Express at http://localhost:8787. TVmaze and Jikan can be used without API credentials. TMDB-backed film discovery and TMDB episode endpoints require a credential.
 
+### Library AI / personal list processor
+
+The Library AI button can audit saved progress counters, prepare a Markdown progress table, calculate library summaries, and suggest what to continue watching. Without a Gemini key it still creates a deterministic local audit; this checks the saved fields but does not validate episode counts against live providers.
+
+To enable generative responses, set these server-side environment variables in your deployment or local `.env` file:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-2.5-flash
+```
+
+Restart the server after changing them. The key is only read by Express and is never sent to the browser bundle. Do not commit a real key. When Gemini is configured, the assistant sends selected title metadata, format, tracking status, watched/known episode counters, user score, genres, and update date; **private notes are excluded**. Use a provider key and billing settings appropriate for your account. A Gemini API key is not the same thing as being signed in to the Google AI Studio website.
+
 ### Enable TMDB
 
 1. Create a TMDB account and request an API credential from account settings.
@@ -62,6 +75,7 @@ Set NODE_ENV=production to serve the built dist folder and API from the same ori
 | GET /api/details/:provider/:id | Normalized title details |
 | GET /api/episodes/tvmaze/:id | TVmaze episode list |
 | GET /api/episodes/tmdb/:id?season=1 | TMDB season episode list |
+| POST /api/assistant | Library audit; uses Gemini if configured and otherwise generates a local report |
 
 Media items retain a provider and source ID so metadata adapters can be updated without rewriting the UI.
 
