@@ -218,7 +218,18 @@ function App() {
   const [activeNav, setActiveNav] = useState("home");
   const [category, setCategory] = useState("all");
   const [items, setItems] = useState([]);
-  const [library, setLibrary] = useState(() => safeJson(localStorage.getItem("media-ledger-library-v2"), []));
+  const [library, setLibrary] = useState(() => {
+    const raw = localStorage.getItem("media-ledger-library-v2");
+    if (raw === null) {
+      return [
+        { ...DEMO_ITEMS[2], watchStatus: "watching", currentEpisode: 6, totalEpisodes: 28, userScore: 9, updatedAt: new Date().toISOString() },
+        { ...DEMO_ITEMS[3], watchStatus: "watching", currentEpisode: 3, totalEpisodes: 19, userScore: 9, updatedAt: new Date().toISOString() },
+        { ...DEMO_ITEMS[0], watchStatus: "planned", currentEpisode: 0, totalEpisodes: 16, userScore: 0, updatedAt: new Date().toISOString() },
+        { ...DEMO_ITEMS[1], watchStatus: "planned", currentEpisode: 0, totalEpisodes: 1, runtime: 166, userScore: 0, updatedAt: new Date().toISOString() }
+      ];
+    }
+    return safeJson(raw, []);
+  });
   const [query, setQuery] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
@@ -467,7 +478,7 @@ function App() {
         <div className="settings-group"><h3><ShieldCheck size={16} /> Your data</h3><p className="settings-body">Your watchlist, progress and private notes are stored in this browser using local storage. No account or cloud sync is required. Clearing browser data may erase your list; export backups regularly.</p><div className="settings-button-row"><button className="button button-secondary" type="button" onClick={exportLibrary}><Download size={15} /> Export backup</button><label className="button button-secondary import-button"><Upload size={15} /> Import backup<input type="file" accept=".json,application/json" onChange={importLibrary} /></label></div>{importError && <p className="inline-error">{importError}</p>}{importInfo && <p className="inline-success"><Check size={14} /> {importInfo}</p>}{confirmClear ? (<div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "15px" }}><span style={{ fontSize: "10px", color: "#fca5a5" }}>Erase all saved items?</span><button className="button button-quiet danger-text" style={{ padding: "4px 8px", fontSize: "10px" }} type="button" onClick={() => { setLibrary([]); setToast("Library cleared"); setConfirmClear(false); }}>Yes, clear</button><button className="button button-quiet" style={{ padding: "4px 8px", fontSize: "10px" }} type="button" onClick={() => setConfirmClear(false)}>Cancel</button></div>) : (<button className="clear-data-button" type="button" onClick={() => setConfirmClear(true)}> <Trash2 size={14} /> Clear my library</button>)}</div>
         <div className="settings-bottom"><span>Media Ledger v2.1</span><a href="https://github.com/homz7120/Media-Ledger" target="_blank" rel="noreferrer">Open project repository <ArrowUpRight size={13} /></a></div>
       </section></div>}
-      {assistantOpen && <AIAssistantModal library={library} onClose={() => setAssistantOpen(false)} />}
+      {assistantOpen && <AIAssistantModal library={library} fallbackItems={items.length ? items : DEMO_ITEMS} onApplyProgress={updateProgress} onClose={() => setAssistantOpen(false)} />}
       {toast && <div className="toast-message"><Check size={16} />{toast}<button type="button" onClick={() => setToast("")} aria-label="Dismiss message"><X size={14} /></button></div>}
     </div>
   );

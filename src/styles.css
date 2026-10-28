@@ -44,5 +44,40 @@
 .assistant-footer{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-top:15px;color:#747b8c;font-size:10px;line-height:1.5}
 .assistant-footer>span:first-child{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#a4a9b7}
 .assistant-privacy-dot{display:inline-grid;place-items:center;width:15px;height:15px;border:1px solid #474d5b;border-radius:50%;color:#b9c2d8;font-size:9px}
-@media(max-width:720px){.assistant-modal{padding:18px;border-radius:16px}.assistant-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.assistant-actions{align-items:stretch;flex-direction:column}.assistant-run{align-self:flex-start}.assistant-output-heading{align-items:flex-start;flex-direction:column}.assistant-footer{flex-direction:column;gap:5px}}
-@media(max-width:420px){.assistant-backdrop{padding:8px}.assistant-modal{padding:14px}.assistant-summary{gap:6px}.assistant-summary>div{padding:10px 9px}.assistant-summary span{font-size:9px}.assistant-summary b{font-size:20px}.assistant-presets{gap:6px}.assistant-preset{justify-content:flex-start;font-size:10px;padding:8px}.assistant-heading{gap:9px}.assistant-mark{width:35px;height:35px;flex-basis:35px}.assistant-heading-copy>p:last-child{font-size:11px}}
+.assistant-mode-tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+.assistant-mode-tab{display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border:1px solid #2d3240;border-radius:12px;background:#161923;color:#a5acbc;text-align:left;cursor:pointer;transition:.16s}
+.assistant-mode-tab:hover{border-color:#5b4d7c;color:#e5e2f2}
+.assistant-mode-tab.active{border-color:#8a72cc;background:linear-gradient(135deg,#271f3b,#191a26);color:#f0ebff;box-shadow:0 6px 24px #0004}
+.assistant-mode-tab svg{flex:0 0 auto;margin-top:2px;color:#b49ef8}
+.assistant-mode-tab div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.assistant-mode-tab b{font-size:12px;font-weight:600;color:#efeaff}
+.assistant-mode-tab small{font-size:10px;color:#9197a8;line-height:1.4}
+.schedule-planner-panel{display:flex;flex-direction:column;gap:12px}
+.planner-top-grid{display:grid;grid-template-columns:1.05fr 1fr;gap:12px;align-items:stretch}
+.planner-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #282c39;border-radius:12px;background:#141720;min-width:0}
+.planner-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.planner-section-head .assistant-question-label{margin:0}
+.routine-templates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.routine-templates .assistant-preset{min-height:33px;padding:6px 8px;font-size:11px}
+.routine-textarea{min-height:62px;padding:9px 11px;font-size:12px}
+.routine-slots-list{display:flex;flex-direction:column;gap:7px;max-height:148px;overflow:auto}
+.routine-slot-row{display:grid;grid-template-columns:minmax(90px,1fr) auto auto 28px;align-items:center;gap:6px;padding:6px 8px;border:1px solid #2c3140;border-radius:8px;background:#0f1219}
+.slot-label-input{width:100%;min-width:0;height:29px;padding:0 8px;border:1px solid #2b303e;border-radius:6px;background:#161923;color:#ecebf5;font-size:10px}
+.slot-time-inputs{display:flex;align-items:center;gap:4px;color:#8c93a5;font-size:10px}
+.slot-time-inputs input[type="time"]{height:29px;padding:0 5px;border:1px solid #2c3140;border-radius:6px;background:#161923;color:#e5e3f3;font:10px "DM Mono",monospace}
+.slot-duration-badge{padding:3px 6px;border-radius:5px;background:#262038;border:1px solid #483b68;color:#d6c7ff;font:9px "DM Mono",monospace;white-space:nowrap}
+.planner-controls-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.planner-controls-grid{flex:1;min-width:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.button-sm{min-height:28px;padding:0 9px;font-size:10px}
+.appointments-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:13px;border-bottom:1px solid #262a36;background:#12151e}
+.appointment-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #322d46;border-radius:10px;background:linear-gradient(155deg,#1b1929,#131620)}
+.appointment-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.appointment-time{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;background:#28213d;border:1px solid #594784;color:#e2d6ff;font:500 10px "DM Mono",monospace}
+.appointment-slot-tag{font-size:10px;color:#9da3b4}
+.appointment-main{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.appointment-main h4{margin:5px 0 0;font:600 14px/1.25 "Space Grotesk",sans-serif;color:#f3f1ff}
+.appointment-amount{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:7px;background:#172322;border:1px solid #2d4c43;color:#92e6c0;font-size:11px}
+.appointment-reason{margin:0;color:#a5abc0;font-size:10px;line-height:1.5}
+.button.is-logged{border-color:#3a6453;background:#1b3129;color:#8ee0b8}
+@media(max-width:720px){.assistant-modal{padding:18px;border-radius:16px}.assistant-mode-tabs,.planner-top-grid,.planner-controls-grid,.appointments-grid{grid-template-columns:1fr}.routine-templates,.assistant-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.routine-slot-row{grid-template-columns:1fr auto}.planner-controls-bar,.assistant-actions{align-items:stretch;flex-direction:column}.assistant-run{align-self:flex-start}.assistant-output-heading{align-items:flex-start;flex-direction:column}.assistant-footer{flex-direction:column;gap:5px}}
+@media(max-width:420px){.assistant-backdrop{padding:8px}.assistant-modal{padding:14px}.assistant-summary{gap:6px}.assistant-summary>div{padding:10px 9px}.assistant-summary span{font-size:9px}.assistant-summary b{font-size:20px}.routine-templates,.assistant-presets{gap:6px}.assistant-preset{justify-content:flex-start;font-size:10px;padding:8px}.assistant-heading{gap:9px}.assistant-mark{width:35px;height:35px;flex-basis:35px}.assistant-heading-copy>p:last-child{font-size:11px}}
