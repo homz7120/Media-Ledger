@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { buildWatchSchedule } from "../src/schedulePlanner.js";
+import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSearch.js";
+import { parseLocalAICommand } from "../src/aiController.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -218,7 +220,8 @@ app.get("/api/discover", async (req, res) => {
   }
 
   const results = await Promise.all(tasks);
-  const items = uniqueItems(results.flatMap((entry) => entry.items));
+  const catalogMatches = type === "all" ? EXTENDED_CATALOG : EXTENDED_CATALOG.filter((x) => x.mediaType === type);
+  const items = uniqueItems([...results.flatMap((entry) => entry.items), ...catalogMatches]);
   res.set("Cache-Control", "public, max-age=120");
   res.json({
     items,
@@ -237,6 +240,7 @@ app.get("/api/search", async (req, res) => {
   const type = ["all", "movie", "tv", "anime"].includes(req.query.type) ? req.query.type : "all";
   if (!query) return res.json({ items: [], tmdbConfigured: hasTMDB, providers: [] });
 
+  const localMatches = searchMediaItems(EXTENDED_CATALOG, query, type);
   const tasks = [];
   if (type === "all" || type === "movie" || type === "tv") {
     if (hasTMDB) {
@@ -244,7 +248,7 @@ app.get("/api/search", async (req, res) => {
       tasks.push(safeProvider("tmdb", tmdb(`/search/${tmdbType}`, { query, include_adult: false, language: "en-US", page: 1 })
         .then((result) => (result.results || []).filter((item) => item.media_type !== "person").map((item) => normaliseTMDB(item, tmdbType === "movie" ? "movie" : "tv")))));
     } else {
-      tasks.push(Promise.resolve({ label: "tmdb", items: [], error: "Add a TMDB credential to search films and its catalogue." }));
+      tasks.push(Promise.resolve({ label: "catalog-movies", items: localMatches.filter((x) => x.mediaType === "movie"), error: null }));
     }
   }
 
@@ -260,7 +264,7 @@ app.get("/api/search", async (req, res) => {
   const results = await Promise.all(tasks);
   res.set("Cache-Control", "public, max-age=60");
   res.json({
-    items: uniqueItems(results.flatMap((entry) => entry.items)),
+    items: uniqueItems([...localMatches, ...results.flatMap((entry) => entry.items)]),
     tmdbConfigured: hasTMDB,
     providers: results.map(({ label, error, items }) => ({ id: label, available: !error, count: items.length, message: error }))
   });
@@ -634,7 +638,8 @@ app.post("/api/assistant", async (req, res) => {
       contents: prompt,
       config: {
         systemInstruction: "You are a careful, source-honest media-library analyst. Never invent unavailable metadata.",
-        temperature: 0.25
+        temperature: 0.25,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
       }
     });
     const answer = (response.text || "").trim();
@@ -645,6 +650,46 @@ app.post("/api/assistant", async (req, res) => {
       mode: "local", configured: true, truncated: totalCount > media.length,
       answer: localAnswer,
       warning: `Gemini was not available (${assistantText(error.message, 240)}). Showing the local audit instead.`
+    });
+  }
+});
+
+app.post("/api/ai-chat", async (req, res) => {
+  const message = assistantText(req.body?.message, 800);
+  const lang = req.body?.lang === "en" ? "en" : "ar";
+  const activeNav = assistantText(req.body?.activeNav || "home", 30);
+  const library = sanitiseMediaList(req.body?.library);
+  const localPlan = parseLocalAICommand(message, { library, lang, activeNav });
+
+  if (!ai || localPlan.actions.length > 0) {
+    return res.json({
+      mode: ai ? "hybrid" : "local",
+      actions: localPlan.actions,
+      reply: localPlan.reply
+    });
+  }
+
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: `User language: ${lang}\nActive view: ${activeNav}\nUser library: ${JSON.stringify(library)}\nUser message: ${message}\nBaseline monitor info: ${localPlan.reply}`,
+      config: {
+        systemInstruction:
+          "You are Media Ledger AI Supervisor with full monitoring and modification capabilities. Answer concisely in the user's language (Arabic or English).",
+        temperature: 0.3,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+      }
+    });
+    return res.json({
+      mode: "gemini",
+      actions: localPlan.actions,
+      reply: (response.text || "").trim() || localPlan.reply
+    });
+  } catch {
+    return res.json({
+      mode: "local",
+      actions: localPlan.actions,
+      reply: localPlan.reply
     });
   }
 });
