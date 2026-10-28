@@ -376,7 +376,7 @@ app.get("/api/details/:provider/:id", async (req, res) => {
 });
 
 
-const assistantText = (value, max = 160) => String(value ?? "").replace(/[|\\r\\n]+/g, " ").trim().slice(0, max);
+const assistantText = (value, max = 160) => String(value ?? "").replace(/[|\r\n]+/g, " ").trim().slice(0, max);
 const assistantNumber = (value) => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 
 function makeLocalAssistantReport(question, media, totalCount = media.length) {
