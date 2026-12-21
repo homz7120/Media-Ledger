@@ -28,6 +28,8 @@ import { buildWatchSchedule } from "../src/schedulePlanner.js";
 import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSearch.js";
 import { parseLocalAICommand } from "../src/aiController.js";
 
+import { getNews, selectNews, getReadingCatalog, getChapterReleases, getReaderUpdates } from "./mediaUpdates.js";
+
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -381,6 +383,8 @@ async function searchMangaDex(query) {
     return {
       id: `mangadex:${m.id}`,
       source: "mangadex",
+      status: a.status === "completed" ? "finished" : a.status || "unknown",
+      url: `https://mangadex.org/title/${m.id}`,
       mediaType: "manga",
       title,
       originalTitle: a.title?.ja || a.title?.["ja-ro"] || "",
@@ -390,7 +394,7 @@ async function searchMangaDex(query) {
       backdrop: poster,
       overview: String(a.description?.en || a.description?.ar || "").slice(0, 420),
       genres,
-      episodes: Number(a.lastChapter || 0) || null
+      episodes: a.status === "completed" ? Number(a.lastChapter || 0) || null : null
     };
   });
 }
@@ -408,6 +412,8 @@ async function mangaDexTrending() {
     return {
       id: `mangadex:${m.id}`,
       source: "mangadex",
+      status: a.status === "completed" ? "finished" : a.status || "unknown",
+      url: `https://mangadex.org/title/${m.id}`,
       mediaType: "manga",
       title,
       originalTitle: a.title?.ja || "",
@@ -417,7 +423,7 @@ async function mangaDexTrending() {
       backdrop: poster,
       overview: String(a.description?.en || "").slice(0, 420),
       genres,
-      episodes: Number(a.lastChapter || 0) || null
+      episodes: a.status === "completed" ? Number(a.lastChapter || 0) || null : null
     };
   });
 }
@@ -428,7 +434,7 @@ async function searchAniListManga(query) {
       media(search: $search, type: MANGA, isAdult: false, sort: POPULARITY_DESC) {
         id title { romaji english native }
         coverImage { extraLarge large }
-        bannerImage averageScore chapters startDate { year } genres
+        bannerImage averageScore chapters status startDate { year } genres
         description(asHtml: false)
       }
     }
@@ -443,6 +449,8 @@ async function searchAniListManga(query) {
   return (data?.data?.Page?.media || []).map((m) => ({
     id: `anilist-manga:${m.id}`,
     source: "anilist-manga",
+    status: ({ RELEASING: "ongoing", FINISHED: "finished", HIATUS: "hiatus", CANCELLED: "cancelled" })[m.status] || "unknown",
+    url: `https://anilist.co/manga/${m.id}`,
     mediaType: "manga",
     title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
     originalTitle: m.title?.romaji || m.title?.native || "",
@@ -461,6 +469,8 @@ async function searchJikanManga(query) {
   return (data?.data || []).map((m) => ({
     id: `jikan-manga:${m.mal_id}`,
     source: "jikan-manga",
+    status: /hiatus/i.test(m.status) ? "hiatus" : /finished/i.test(m.status) ? "finished" : /publishing/i.test(m.status) ? "ongoing" : "unknown",
+    url: m.url,
     mediaType: "manga",
     title: m.title_english || m.title || "Unknown",
     originalTitle: m.title_japanese || m.title || "",
@@ -492,9 +502,54 @@ async function searchComics(query) {
       backdrop: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
       overview: Array.isArray(d.author_name) ? `By ${d.author_name.slice(0, 2).join(", ")}` : "Comic Series",
       genres: ["Comics", ...(Array.isArray(d.subject) ? d.subject.slice(0, 2) : [])].slice(0, 4),
-      episodes: Number(d.edition_count || 1) || 1
+      status: "unknown",
+      url: `https://openlibrary.org${d.key}`,
+      episodes: null
     }));
 }
+
+// Reading catalogs and source-attributed news are independent of personal ledgers.
+app.get("/api/news", async (req, res, next) => {
+  try {
+    const type = String(req.query.type || "all");
+    if (!["all", "screen", "anime-manga", "movie", "tv", "anime", "manga", "comic"].includes(type)) return res.status(400).json({ error: "Invalid news type" });
+    const data = await getNews();
+    res.set("Cache-Control", "public, max-age=300");
+    res.json({ ...data, items: selectNews(data.items, type, req.query.comeback === "true") });
+  } catch (error) { next(error); }
+});
+const readingCache = new Map();
+async function cachedReading(key, load) {
+  const cached = readingCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.promise;
+  if (readingCache.size >= 100) readingCache.delete(readingCache.keys().next().value);
+  const entry = { expires: Date.now() + 60000, promise: load() };
+  readingCache.set(key, entry);
+  try { return await entry.promise; } catch (error) { readingCache.delete(key); throw error; }
+}
+app.get("/api/reading", async (req, res) => {
+  const type = req.query.type || "manga";
+  const language = req.query.language || "en";
+  const status = req.query.status || "all";
+  if (!["manga", "comic"].includes(type) || !["ar", "en"].includes(language) || !["all", "ongoing", "finished", "hiatus", "cancelled", "unknown"].includes(status)) return res.status(400).json({ error: "Invalid reading filter" });
+  const q = String(req.query.q || "").trim().slice(0, 120);
+  try {
+    const data = await cachedReading(JSON.stringify([type, language, status, q]), () => getReadingCatalog({ type, language, status, q }));
+    res.json({ ...data, items: data.items.filter((x) => status === "all" || x.status === status) });
+  } catch {
+    res.status(502).json({ error: "Reading source unavailable. Please retry. / تعذر الاتصال بمصدر القراءة." });
+  }
+});
+app.get("/api/reading/releases", async (req, res) => {
+  const language = req.query.language || "en";
+  const source = req.query.source || "mangadex";
+  if (!["mangadex", "3asq", "batcave"].includes(source)) return res.status(400).json({ error: "Invalid release source" });
+  if (!["ar", "en"].includes(language)) return res.status(400).json({ error: "Invalid language" });
+  try {
+    const items = await cachedReading(`releases:${source}:${language}`, () => source === "mangadex" ? getChapterReleases(language) : getReaderUpdates(source));
+    res.json({ items, source: source === "mangadex" ? "MangaDex" : source, fetchedAt: new Date().toISOString() });
+  } catch { res.status(502).json({ error: "Chapter releases unavailable. Please retry." }); }
+});
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -524,7 +579,7 @@ app.get("/api/discover", async (req, res) => {
   if (type === "all" || type === "manga") {
     tasks.push(safeProvider("mangadex", mangaDexTrending()));
   }
-  if (type === "comic") {
+  if (type === "all" || type === "comic") {
     tasks.push(safeProvider("comics", searchComics("batman spider-man")));
   }
 
@@ -649,7 +704,7 @@ app.post("/api/recommendations", async (req, res) => {
         media(type: MANGA, isAdult: false, genre: $g2, sort: SCORE_DESC) {
           id isAdult title { english romaji }
           coverImage { extraLarge large }
-          bannerImage averageScore chapters startDate { year } genres
+          bannerImage averageScore chapters status startDate { year } genres
           description(asHtml: false)
         }
       }
@@ -729,6 +784,8 @@ app.post("/api/recommendations", async (req, res) => {
         pushCandidate({
           id: `anilist-manga:${m.id}`,
           source: "anilist-manga",
+    status: ({ RELEASING: "ongoing", FINISHED: "finished", HIATUS: "hiatus", CANCELLED: "cancelled" })[m.status] || "unknown",
+    url: `https://anilist.co/manga/${m.id}`,
           mediaType: "manga",
           title: m.title?.english || m.title?.romaji || "Unknown",
           year: m.startDate?.year ? String(m.startDate.year) : "",
