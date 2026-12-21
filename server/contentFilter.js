@@ -9,6 +9,7 @@
 
 const BLOCKED_GENRES = new Set([
   "hentai",
+  "ecchi",
   "erotica",
   "adult",
   "porn",
@@ -40,7 +41,7 @@ const BLOCKED_ID_PREFIXES = [
 ];
 
 const BLOCKED_TEXT_RE =
-  /\b(hentai|porno?|pornography|xxx|erotica|eroge|r-?18|rx\s*-\s*hentai|nsfw|jav|hanime|nhentai|pornhub|xvideos|brazzers|bangbros|onlyfans|doujinshi|uncensored\s+hentai|overflow|redo\s+of\s+healer|kaifuku\s+jutsushi|interspecies\s+reviewers|ishuzoku\s+reviewers|bible\s+black|boku\s+no\s+pico|euphoria\s+ova|mankitsu\s+happening|shoujo\s+ramune|kuroinu|discipline\s+ova|resort\s+boin|taboo\s+charming\s+mother|itadaki\s+seieki)\b|إباحي|هينتاي|هنتاي|بورن/i;
+  /\b(hentai|ecchi|porno?|pornography|xxx|erotica|eroge|r-?18|rx\s*-\s*hentai|nsfw|jav|hanime|nhentai|pornhub|xvideos|brazzers|bangbros|onlyfans|doujinshi|uncensored\s+hentai|overflow|redo\s+of\s+healer|kaifuku\s+jutsushi|interspecies\s+reviewers|ishuzoku\s+reviewers|please\s+put\s+them\s+on,?\s+takamine|haite\s+kudasai,?\s+takamine|even\s+the\s+student\s+council\s+has\s+its\s+holes|seitokai\s+ni\s+mo\s+ana\s+wa\s+aru|ookami-?san\s+wa\s+taberaretai|bible\s+black|boku\s+no\s+pico|euphoria\s+ova|mankitsu\s+happening|shoujo\s+ramune|kuroinu|discipline\s+ova|resort\s+boin|taboo\s+charming\s+mother|itadaki\s+seieki)\b|إباحي|هينتاي|هنتاي|إيتشي|ايتشي|بورن/i;
 
 function cleanQueryTitle(raw) {
   return String(raw || "")
@@ -197,12 +198,13 @@ async function batchCheckAniList(titles) {
 
         const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
         const tags = Array.isArray(m.tags) ? m.tags : [];
-        const adultByGenre = genres.includes("hentai") || genres.includes("erotica");
+        const adultByGenre =
+          genres.includes("hentai") || genres.includes("erotica") || genres.includes("ecchi");
         const adultByTag = tags.some((t) => {
           const tn = String(t?.name || "").toLowerCase();
           if (t?.isAdult === true) return true;
           if (EXPLICIT_ADULT_TAGS.has(tn) && Number(t?.rank ?? 100) >= 60) return true;
-          if (genres.includes("ecchi") && tn === "nudity" && Number(t?.rank ?? 0) >= 65) return true;
+          if (tn === "nudity" && Number(t?.rank ?? 0) >= 55) return true;
           return false;
         });
         if (m.isAdult || adultByGenre || adultByTag) {
@@ -248,7 +250,7 @@ async function checkKuroiruSafety(title) {
           row?.isAdult === true ||
           row?.hentai === true ||
           row?.nsfw === true ||
-          /\b(hentai|erotica|rx|r-?18|adult)\b/i.test(blob);
+          /\b(hentai|ecchi|erotica|rx|r-?18|adult)\b/i.test(blob);
         return { matched: true, isAdult };
       }
     }
@@ -281,6 +283,7 @@ async function checkJikanSafety(title) {
           rating.includes("hentai") ||
           explicit ||
           genres.includes("hentai") ||
+          genres.includes("ecchi") ||
           genres.includes("erotica");
         return { matched: true, isAdult };
       }
