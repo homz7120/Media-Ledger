@@ -11,7 +11,7 @@ Media Ledger has grown from an anime dashboard into a cross-media tracker design
 - Episode release calendar grouped by day, with region selection and week navigation.
 - Episode guides for TVmaze series and TMDB seasons; episode progress can also be adjusted manually.
 - Watching, want-to-watch, completed and on-hold statuses, plus personal scores and notes.
-- Local-first library stored in the browser, with JSON import and export backups.
+- Private per-account library stored on the server, with JSON import and export backups.
 - Responsive interface, accessible buttons and filters, loading and empty states.
 - Server-side TMDB credential handling; the secret is not exposed in the browser bundle.
 - Sample content fallback so the interface remains presentable when providers are offline.
@@ -23,7 +23,8 @@ Media Ledger has grown from an anime dashboard into a cross-media tracker design
 - TVmaze public API for schedules and TV episode guides
 - Jikan API (MyAnimeList community API) for anime search and rankings
 - TMDB API for films and extended TV metadata (optional credential)
-- Browser localStorage for personal tracking
+- Supabase for account and library storage when configured; local JSON server storage otherwise
+- Per-account browser localStorage snapshots
 
 ## Quick start
 
@@ -33,7 +34,7 @@ Requirements: Node.js 20 or newer and npm.
     cp .env.example .env
     npm run dev
 
-Vite serves the interface at http://localhost:5173 and proxies /api to Express at http://localhost:8787. TVmaze and Jikan can be used without API credentials. TMDB-backed film discovery and TMDB episode endpoints require a credential.
+Express serves the interface and API at http://localhost:3000, using Vite middleware in development. TVmaze and Jikan can be used without API credentials. TMDB-backed film discovery and TMDB episode endpoints require a credential.
 
 ### Library AI / personal list processor
 
@@ -62,7 +63,7 @@ Never put the real credential in src/, commit it, or expose it through a VITE_ v
     npm run build
     npm start
 
-Set NODE_ENV=production to serve the built dist folder and API from the same origin. PORT overrides the server port (default 8787).
+Set NODE_ENV=production to serve the built dist folder and API from the same origin. PORT overrides the server port (default 3000).
 
 ## API routes
 
@@ -81,8 +82,11 @@ Media items retain a provider and source ID so metadata adapters can be updated 
 
 ## Data and privacy
 
-- The watchlist, progress and private notes are stored in this browser. There is no login, analytics SDK, cloud sync or application database in this version.
-- Clearing browser data may erase the library; use Settings & data → Export backup regularly.
+- Email/password login is required. The watchlist, progress and private notes are saved per account on the server. Use Settings & data → Export backup regularly.
+- Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to use Supabase (`anime_accounts` and `anime_ledgers`). Otherwise, accounts and libraries are stored under the server's `data/` directory, which needs persistent storage.
+- When Supabase is configured, account lookup and library operations fail with HTTP 503 if the service is unavailable. They never switch to a separate local account or ledger. Local files from older fallback behavior are left untouched; back them up before reconciling them with cloud data.
+- Loading a library must succeed before editing is enabled. Failed saves keep the current edits on screen and offer Retry save; leave the page open until saving succeeds. Writes from one page are serialized to preserve edit order. Concurrent edits from separate devices still use last-write-wins.
+- Browser backup snapshots are separated by account. The previous shared browser cache is not automatically uploaded to an account.
 - JSON import merges entries by media ID. Matching titles from different providers may remain separate because they have different provider IDs.
 - The application requests third-party metadata. Availability, rate limits, regional data and uptime are outside this project's control.
 
@@ -110,7 +114,17 @@ This product uses the TMDB API but is not endorsed or certified by TMDB. Follow 
 
 ## Known boundaries
 
-- No account system or cloud sync yet; data is browser-local.
+- Local server storage needs a persistent disk. Configure Supabase for hosted account and library storage.
 - The release calendar tracks episode air dates, not streaming-platform availability.
 - TMDB is optional to keep initial setup approachable; configure it for live movie discovery.
 - Providers may rate-limit or temporarily fail. A missing result does not prove a title does not exist.
+
+## Verification
+
+```sh
+npm test
+for file in server/*.js; do node --check "$file" || exit; done
+npm run build
+```
+
+The regression suite covers cloud outages, account storage isolation, load-before-save behavior, save retries and ordering, and episode progress across seasons. Episode guides use cumulative normal-episode numbers; specials are excluded from the progress counter.

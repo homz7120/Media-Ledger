@@ -5,7 +5,7 @@ Guide for AI coding assistants (ChatGPT / Codex / Antigravity) collaborating on 
 ## Stack
 - **Frontend:** React 18, Vite 6, plain CSS (`src/styles.css`), `lucide-react`
 - **Backend:** Node.js 22 (ESM), Express 4 (`server/index.js`)
-- **Storage:** Per-account cloud ledger (`server/cloudAuth.js`) — Supabase (`anime_accounts` & `anime_ledgers` with `media_u_` prefix) with local JSON fallback under `data/` (gitignored)
+- **Storage:** Per-account cloud ledger (`server/cloudAuth.js`) — Supabase (`anime_accounts` & `anime_ledgers` with `media_u_` prefix) or local JSON under `data/` (gitignored) when Supabase is not configured
 
 ## Key Files
 - `server/index.js` — Express server, multi-provider search/discover (IMDb, TMDB, TVmaze, AniList, Jikan, Kitsu, MangaDex, Comics), `/api/recommendations`, `/api/premieres`, `/api/ai-chat` (Gemini 2.5 Flash + `AQ.` key support), `/api/ledger`, `/api/stremio/*`, `/api/import/anilist`, `/api/import/filter`
@@ -22,8 +22,8 @@ Guide for AI coding assistants (ChatGPT / Codex / Antigravity) collaborating on 
 ## Verification Commands
 Always run before pushing:
 ```bash
-node --check server/index.js server/cloudAuth.js server/stremio.js server/contentFilter.js
-node --test src/appLogic.test.js src/schedulePlanner.test.js
+for file in server/*.js; do node --check "$file" || exit; done
+npm test
 npm run build
 ```
 
