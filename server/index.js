@@ -15,11 +15,14 @@ import {
   writeMediaLedger
 } from "./cloudAuth.js";
 import {
-  enrichStremioAnimeTypes,
   extractStremioWatchedItems,
   fetchStremioWatchedLibrary,
   loginStremio
 } from "./stremio.js";
+import {
+  filterSafeImportItems,
+  isLocallyBlockedAdult
+} from "./contentFilter.js";
 import { buildWatchSchedule } from "../src/schedulePlanner.js";
 import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSearch.js";
 import { parseLocalAICommand } from "../src/aiController.js";
@@ -957,12 +960,12 @@ app.post("/api/import/anilist", async (req, res) => {
         if (!m?.id || seen.has(m.id)) continue;
         seen.add(m.id);
         const genres = Array.isArray(m.genres) ? [...m.genres] : [];
-        if (m.isAdult && !genres.includes("Hentai")) genres.push("Hentai");
-        items.push({
+        const candidate = {
           id: `anilist:${m.id}`,
           source: "anilist",
           mediaType: "anime",
           category: "anime",
+          isAdult: Boolean(m.isAdult),
           title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
           originalTitle: m.title?.romaji || m.title?.native || "",
           year: m.seasonYear ? String(m.seasonYear) : "",
@@ -976,16 +979,31 @@ app.post("/api/import/anilist", async (req, res) => {
           currentEpisode: Number(entry.progress || 0),
           totalEpisodes: Number(m.episodes || 0) || Math.max(Number(entry.progress || 0), 1),
           updatedAt: new Date().toISOString()
-        });
+        };
+        if (isLocallyBlockedAdult(candidate)) continue;
+        delete candidate.isAdult;
+        items.push(candidate);
       }
     }
-    res.json({ username, count: items.length, items });
+    const { safeItems, blockedCount } = await filterSafeImportItems(items, { maxExternalChecks: 25 });
+    res.json({ username, count: safeItems.length, blockedCount, items: safeItems });
   } catch (err) {
     res.status(502).json({ error: err?.message || "تعذر الاتصال بـ AniList." });
   }
 });
 
-// ---- Stremio Sync (Movies + TV Series + Anime) ----
+// ---- Universal Import Safety Filter (Netflix / IMDb / Letterboxd / MAL / Disney+ / CSV / JSON) ----
+app.post("/api/import/filter", async (req, res) => {
+  try {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 600) : [];
+    const { safeItems, blockedCount } = await filterSafeImportItems(rawItems, { maxExternalChecks: 35 });
+    res.json({ items: safeItems, blockedCount });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "تعذر فحص العناصر المستوردة." });
+  }
+});
+
+// ---- Stremio Sync (Movies + TV Series + Anime, strictly filtered against adult/Hentai) ----
 app.post("/api/stremio/login", async (req, res) => {
   try {
     const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
@@ -1002,16 +1020,18 @@ app.post("/api/stremio/login", async (req, res) => {
 
 app.post("/api/stremio/library", async (req, res) => {
   try {
+    let rawExtracted;
     if (Array.isArray(req.body?.rawLibrary)) {
-      const items = await enrichStremioAnimeTypes(extractStremioWatchedItems(req.body.rawLibrary));
-      return res.json({ items, syncedAt: new Date().toISOString() });
+      rawExtracted = extractStremioWatchedItems(req.body.rawLibrary);
+    } else {
+      const authKey = typeof req.body?.authKey === "string" ? req.body.authKey.trim() : "";
+      if (!authKey || authKey.length < 10) {
+        return res.status(400).json({ error: "مفتاح جلسة Stremio غير صالح." });
+      }
+      rawExtracted = await fetchStremioWatchedLibrary(authKey);
     }
-    const authKey = typeof req.body?.authKey === "string" ? req.body.authKey.trim() : "";
-    if (!authKey || authKey.length < 10) {
-      return res.status(400).json({ error: "مفتاح جلسة Stremio غير صالح." });
-    }
-    const items = await enrichStremioAnimeTypes(await fetchStremioWatchedLibrary(authKey));
-    res.json({ items, syncedAt: new Date().toISOString() });
+    const { safeItems, blockedCount } = await filterSafeImportItems(rawExtracted, { maxExternalChecks: 35 });
+    res.json({ items: safeItems, blockedCount, syncedAt: new Date().toISOString() });
   } catch (err) {
     res.status(502).json({ error: err?.message || "تعذر جلب مكتبة Stremio." });
   }

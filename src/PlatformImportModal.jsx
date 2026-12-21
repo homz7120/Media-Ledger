@@ -305,8 +305,8 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
           <form onSubmit={handleAniListFetch} style={{ display: "grid", gap: "10px" }}>
             <p style={{ fontSize: "0.84rem", opacity: 0.82, margin: 0 }}>
               {isAr
-                ? "اكتب اسم حسابك العام في AniList وسنستورد كامل قائمتك (بما فيها الحلقات والتقييمات والأنمي والهينتاي +18) بضغطة زر:"
-                : "Enter your public AniList username to import your entire anime list (episodes, scores, posters, including 18+ titles):"}
+                ? "اكتب اسم حسابك العام في AniList وسنستورد قائمتك بضغطة زر (مع فحص واستبعاد تلقائي ومستقل لأي محتوى إباحي أو هنتاي عبر تصنيفنا وKuroiru):"
+                : "Enter your public AniList username to import your list (adult/Hentai titles are automatically filtered out independently):"}
             </p>
             <div style={{ display: "flex", gap: "8px" }}>
               <input
@@ -377,6 +377,13 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
                     : `Detected ${preview.items.length} titles from ${preview.platform}`}
                 </span>
               </div>
+              {preview.blockedCount > 0 && (
+                <span style={{ fontSize: "0.74rem", padding: "3px 8px", borderRadius: "999px", background: "rgba(245,158,11,0.18)", color: "#fcd34d" }}>
+                  {isAr
+                    ? `تم استبعاد ${preview.blockedCount} غير مناسب`
+                    : `${preview.blockedCount} adult filtered`}
+                </span>
+              )}
             </div>
             <div style={{ maxHeight: "150px", overflowY: "auto", display: "grid", gap: "4px", fontSize: "0.8rem", opacity: 0.88 }}>
               {preview.items.slice(0, 12).map((item, i) => (
