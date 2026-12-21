@@ -23,6 +23,7 @@ import {
   filterSafeImportItems,
   isLocallyBlockedAdult
 } from "./contentFilter.js";
+import { withAbsoluteEpisodeNumbers, previousSeasonEpisodeCount } from "../src/episodeProgress.js";
 import { buildWatchSchedule } from "../src/schedulePlanner.js";
 import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSearch.js";
 import { parseLocalAICommand } from "../src/aiController.js";
@@ -897,15 +898,15 @@ app.get("/api/episodes/tvmaze/:id", async (req, res) => {
   try {
     const episodes = await getJson(`https://api.tvmaze.com/shows/${req.params.id}/episodes`);
     res.json({
-      items: (episodes || []).map((episode) => ({
+      items: withAbsoluteEpisodeNumbers((episodes || []).map((episode) => ({
         id: String(episode.id),
         name: episode.name || "Episode",
-        season: episode.season || 1,
+        season: episode.season ?? 1,
         number: episode.number || 0,
         date: episode.airdate || null,
         summary: stripHtml(episode.summary || ""),
         runtime: episode.runtime || null
-      }))
+      })))
     });
   } catch (error) {
     res.status(error.status || 502).json({ error: "Could not load episode guide from TVmaze." });
@@ -914,19 +915,24 @@ app.get("/api/episodes/tvmaze/:id", async (req, res) => {
 
 app.get("/api/episodes/tmdb/:id", async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid series ID." });
-  const season = Math.max(1, Number(req.query.season || 1));
+  const season = Number(req.query.season || 1);
+  if (!Number.isInteger(season) || season < 1) return res.status(400).json({ error: "Invalid season." });
   try {
-    const result = await tmdb(`/tv/${req.params.id}/season/${season}`, { language: "en-US" });
+    const [result, series] = await Promise.all([
+      tmdb(`/tv/${req.params.id}/season/${season}`, { language: "en-US" }),
+      season > 1 ? tmdb(`/tv/${req.params.id}`, { language: "en-US" }) : Promise.resolve({ seasons: [] })
+    ]);
+    const offset = previousSeasonEpisodeCount(series.seasons || [], season);
     res.json({
-      items: (result.episodes || []).map((episode) => ({
+      items: withAbsoluteEpisodeNumbers((result.episodes || []).map((episode) => ({
         id: String(episode.id),
         name: episode.name || "Episode",
-        season: episode.season_number || season,
+        season: episode.season_number ?? season,
         number: episode.episode_number || 0,
         date: episode.air_date || null,
         summary: stripHtml(episode.overview || ""),
         runtime: episode.runtime || null
-      }))
+      })), offset)
     });
   } catch (error) {
     res.status(error.status || 502).json({ error: error.code === "TMDB_NOT_CONFIGURED" ? error.message : "Could not load the TMDB episode guide." });
@@ -1309,7 +1315,7 @@ app.post("/api/auth/email", async (req, res) => {
     setSessionCookie(res, token);
     res.json({ user, created });
   } catch (err) {
-    res.status(401).json({ error: err?.message || "تعذر تسجيل الدخول." });
+    res.status(err.status || 401).json({ error: err?.message || "تعذر تسجيل الدخول." });
   }
 });
 
@@ -1522,7 +1528,7 @@ if (process.env.NODE_ENV === "production") {
 
 app.use((err, _req, res, _next) => {
   console.error("[Media Ledger API]", err.message);
-  res.status(err.status || 500).json({ error: "Something went wrong while contacting a metadata provider." });
+  res.status(err.status || 500).json({ error: err.code === "CLOUD_UNAVAILABLE" ? err.message : "Something went wrong while contacting a metadata provider." });
 });
 
 app.listen(PORT, "0.0.0.0", () => {

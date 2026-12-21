@@ -145,6 +145,33 @@ async function writeLocalAccounts(accounts) {
   await fs.rename(tmp, filePath);
 }
 
+function cloudUnavailable() {
+  const error = new Error("تعذر الاتصال بالحفظ السحابي. حاول مرة أخرى. / Cloud storage unavailable. Please retry.");
+  error.status = 503;
+  error.code = "CLOUD_UNAVAILABLE";
+  return error;
+}
+
+async function cloudRequest(url, options) {
+  try {
+    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw cloudUnavailable();
+    return response;
+  } catch {
+    throw cloudUnavailable();
+  }
+}
+
+async function cloudRows(response) {
+  try {
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw cloudUnavailable();
+    return rows;
+  } catch {
+    throw cloudUnavailable();
+  }
+}
+
 export async function loginOrRegisterCloudAccount(rawEmail, password) {
   const email = String(rawEmail || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -156,48 +183,42 @@ export async function loginOrRegisterCloudAccount(rawEmail, password) {
 
   const sb = getSupabaseConfig();
   if (sb) {
-    const findRes = await fetch(
+    const findRes = await cloudRequest(
       `${sb.url}/rest/v1/anime_accounts?email=eq.${encodeURIComponent(email)}&select=*&limit=1`,
       { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, Accept: "application/json" } }
     );
-    if (findRes.ok) {
-      const rows = await findRes.json();
-      if (Array.isArray(rows) && rows.length > 0) {
-        const row = rows[0];
-        if (!verifyPassword(password, row.salt, row.password_hash)) {
-          throw new Error("كلمة المرور غير صحيحة لهذا الحساب.");
-        }
-        return {
-          created: false,
-          user: { sub: row.id, email: row.email, name: row.name || row.email.split("@")[0] }
-        };
+    const rows = await cloudRows(findRes);
+    if (rows.length > 0) {
+      const row = rows[0];
+      if (!verifyPassword(password, row.salt, row.password_hash)) {
+        throw new Error("كلمة المرور غير صحيحة لهذا الحساب.");
       }
-      const { salt, hash } = hashPassword(password);
-      const id = `email_${crypto.createHash("sha256").update(email).digest("hex").slice(0, 20)}`;
-      const name = email.split("@")[0].slice(0, 60);
-      const createRes = await fetch(`${sb.url}/rest/v1/anime_accounts`, {
-        method: "POST",
-        headers: {
-          apikey: sb.key,
-          Authorization: `Bearer ${sb.key}`,
-          "Content-Type": "application/json",
-          Prefer: "return=minimal"
-        },
-        body: JSON.stringify({
-          id,
-          email,
-          name,
-          salt,
-          password_hash: hash,
-          created_at: new Date().toISOString()
-        })
-      });
-      if (!createRes.ok) {
-        const errText = await createRes.text().catch(() => "");
-        throw new Error(`Supabase account error (${createRes.status}): ${errText.slice(0, 140)}`);
-      }
-      return { created: true, user: { sub: id, email, name } };
+      return {
+        created: false,
+        user: { sub: row.id, email: row.email, name: row.name || row.email.split("@")[0] }
+      };
     }
+    const { salt, hash } = hashPassword(password);
+    const id = `email_${crypto.createHash("sha256").update(email).digest("hex").slice(0, 20)}`;
+    const name = email.split("@")[0].slice(0, 60);
+    await cloudRequest(`${sb.url}/rest/v1/anime_accounts`, {
+      method: "POST",
+      headers: {
+        apikey: sb.key,
+        Authorization: `Bearer ${sb.key}`,
+        "Content-Type": "application/json",
+        Prefer: "return=minimal"
+      },
+      body: JSON.stringify({
+        id,
+        email,
+        name,
+        salt,
+        password_hash: hash,
+        created_at: new Date().toISOString()
+      })
+    });
+    return { created: true, user: { sub: id, email, name } };
   }
 
   const accounts = await readLocalAccounts();
@@ -220,25 +241,18 @@ export async function loginOrRegisterCloudAccount(rawEmail, password) {
 export async function readMediaLedger(userId) {
   const sb = getSupabaseConfig();
   if (sb && userId) {
-    try {
-      const key = `media_u_${hashUserId(userId)}`;
-      const res = await fetch(
-        `${sb.url}/rest/v1/anime_ledgers?user_key=eq.${encodeURIComponent(key)}&select=anime_list,updated_at&limit=1`,
-        { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, Accept: "application/json" } }
-      );
-      if (res.ok) {
-        const rows = await res.json();
-        if (Array.isArray(rows) && rows.length > 0 && Array.isArray(rows[0].anime_list)) {
-          return {
-            library: rows[0].anime_list,
-            updatedAt: typeof rows[0].updated_at === "string" ? rows[0].updated_at : new Date().toISOString()
-          };
-        }
-        return null;
-      }
-    } catch {
-      // fallback to local
-    }
+    const key = `media_u_${hashUserId(userId)}`;
+    const res = await cloudRequest(
+      `${sb.url}/rest/v1/anime_ledgers?user_key=eq.${encodeURIComponent(key)}&select=anime_list,updated_at&limit=1`,
+      { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, Accept: "application/json" } }
+    );
+    const rows = await cloudRows(res);
+    if (!rows.length) return null;
+    if (!Array.isArray(rows[0]?.anime_list)) throw cloudUnavailable();
+    return {
+      library: rows[0].anime_list,
+      updatedAt: typeof rows[0].updated_at === "string" ? rows[0].updated_at : new Date().toISOString()
+    };
   }
 
   const filePath = userId
@@ -261,26 +275,18 @@ export async function readMediaLedger(userId) {
 export async function writeMediaLedger(library, updatedAt = new Date().toISOString(), userId = null) {
   const sb = getSupabaseConfig();
   if (sb && userId) {
-    try {
-      const key = `media_u_${hashUserId(userId)}`;
-      const res = await fetch(`${sb.url}/rest/v1/anime_ledgers?on_conflict=user_key`, {
-        method: "POST",
-        headers: {
-          apikey: sb.key,
-          Authorization: `Bearer ${sb.key}`,
-          "Content-Type": "application/json",
-          Prefer: "resolution=merge-duplicates,return=minimal"
-        },
-        body: JSON.stringify({
-          user_key: key,
-          anime_list: library,
-          updated_at: updatedAt
-        })
-      });
-      if (res.ok) return { library, updatedAt };
-    } catch {
-      // fallback to local
-    }
+    const key = `media_u_${hashUserId(userId)}`;
+    await cloudRequest(`${sb.url}/rest/v1/anime_ledgers?on_conflict=user_key`, {
+      method: "POST",
+      headers: {
+        apikey: sb.key,
+        Authorization: `Bearer ${sb.key}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({ user_key: key, anime_list: library, updated_at: updatedAt })
+    });
+    return { library, updatedAt };
   }
 
   const filePath = userId
@@ -288,7 +294,7 @@ export async function writeMediaLedger(library, updatedAt = new Date().toISOStri
     : path.join(getDataDir(), "media-ledger.json");
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const payload = { library, updatedAt };
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  const tmp = `${filePath}.tmp-${crypto.randomUUID()}`;
   await fs.writeFile(tmp, JSON.stringify(payload, null, 2), "utf-8");
   await fs.rename(tmp, filePath);
   return payload;

@@ -26,6 +26,7 @@ import {
   STREMIO_SEEN_FP_STORAGE
 } from "./stremioSync.js";
 import { t } from "./i18n.js";
+import { useCloudLedger } from "./cloudLedger.js";
 import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recommendationsAndSearch.js";
 import { buildUserTasteProfile, rankSearchResultsForUser, rankWorthYourWatchlist } from "./tasteProfile.js";
 
@@ -318,7 +319,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
           {showEpisodes && <div className="episodes-panel">
             <div className="episodes-panel-head"><div><p className="eyebrow">EPISODE GUIDE</p><h3>Episodes & air dates</h3></div><button className="icon-button" type="button" onClick={() => setShowEpisodes(false)} aria-label="Hide episode guide"><X size={16} /></button></div>
             {details.provider === "tmdb" && <label className="field season-select"><span>Season</span><select value={season} onChange={(e) => { setSeason(Number(e.target.value)); setEpisodes([]); }}><option value="1">Season 1</option>{Array.from({ length: Math.max(1, Number(details.seasons || 1)) - 1 }, (_, i) => <option key={i + 2} value={i + 2}>Season {i + 2}</option>)}</select><button className="button button-secondary" type="button" onClick={loadEpisodes}>Load season</button></label>}
-            {episodesLoading ? <div className="inline-loading"><LoaderCircle size={17} className="spin" /> Loading episode data…</div> : episodesError ? <p className="inline-error">{episodesError}</p> : episodes.length ? <div className="episodes-list">{episodes.map((ep) => <div className="episode-row" key={ep.id}><span className="episode-number">S{String(ep.season).padStart(2, "0")} · E{String(ep.number).padStart(2, "0")}</span><div><b>{ep.name}</b><small>{ep.date ? dateLabel(ep.date) : "Air date TBA"}{ep.runtime ? ` · ${ep.runtime} min` : ""}</small></div><button className={Number(currentEpisode) >= ep.number ? "episode-watched" : "episode-mark"} type="button" onClick={() => { const n = Number(ep.number || 0); setCurrentEpisode((v) => n > Number(v) ? n : Number(v)); onProgress?.(details, Math.max(Number(currentEpisode), n)); }} title="Mark watched">{Number(currentEpisode) >= ep.number ? <Check size={15} /> : <Plus size={15} />}</button></div>)}</div> : <div className="inline-loading">Open the episode guide to fetch the latest provider data.</div>}
+            {episodesLoading ? <div className="inline-loading"><LoaderCircle size={17} className="spin" /> Loading episode data…</div> : episodesError ? <p className="inline-error">{episodesError}</p> : episodes.length ? <div className="episodes-list">{episodes.map((ep) => <div className="episode-row" key={ep.id}><span className="episode-number">S{String(ep.season).padStart(2, "0")} · E{String(ep.number).padStart(2, "0")}</span><div><b>{ep.name}</b><small>{ep.date ? dateLabel(ep.date) : "Air date TBA"}{ep.runtime ? ` · ${ep.runtime} min` : ""}</small></div><button className={Number(currentEpisode) >= ep.absoluteNumber ? "episode-watched" : "episode-mark"} type="button" onClick={() => { const n = Number(ep.absoluteNumber || 0); setCurrentEpisode((v) => n > Number(v) ? n : Number(v)); onProgress?.(details, Math.max(Number(currentEpisode), n)); }} title="Mark watched">{Number(currentEpisode) >= ep.absoluteNumber ? <Check size={15} /> : <Plus size={15} />}</button></div>)}</div> : <div className="inline-loading">Open the episode guide to fetch the latest provider data.</div>}
           </div>}
           {details.network && <p className="source-credit"><Info size={13} /> Metadata from {details.provider === "jikan" ? "Jikan / MyAnimeList" : details.provider === "tvmaze" ? "TVmaze" : details.provider === "tmdb" ? "TMDB" : "sample data"}{details.network ? ` · ${details.network}` : ""}</p>}
         </div>
@@ -332,18 +333,8 @@ function App() {
   const [activeNav, setActiveNav] = useState("home");
   const [category, setCategory] = useState("all");
   const [items, setItems] = useState(DEMO_ITEMS);
-  const [library, setLibrary] = useState(() => {
-    const raw = localStorage.getItem("media-ledger-library-v2");
-    if (raw === null) {
-      return [
-        { ...DEMO_ITEMS[2], watchStatus: "watching", currentEpisode: 6, totalEpisodes: 28, userScore: 9, updatedAt: new Date().toISOString() },
-        { ...DEMO_ITEMS[3], watchStatus: "watching", currentEpisode: 3, totalEpisodes: 19, userScore: 9, updatedAt: new Date().toISOString() },
-        { ...DEMO_ITEMS[0], watchStatus: "planned", currentEpisode: 0, totalEpisodes: 16, userScore: 0, updatedAt: new Date().toISOString() },
-        { ...DEMO_ITEMS[1], watchStatus: "planned", currentEpisode: 0, totalEpisodes: 1, runtime: 166, userScore: 0, updatedAt: new Date().toISOString() }
-      ];
-    }
-    return safeJson(raw, []);
-  });
+  const [cloudUser, setCloudUser] = useState(null);
+  const { library, setLibrary, hydrated: cloudHydrated, status: ledgerStatus, retry: retryLedger } = useCloudLedger(cloudUser);
   const [query, setQuery] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
@@ -374,11 +365,9 @@ function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [stremioDiff, setStremioDiff] = useState(null);
-  const [cloudUser, setCloudUser] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [cloudSupabase, setCloudSupabase] = useState(false);
   const [cloudError, setCloudError] = useState("");
-  const [cloudHydrated, setCloudHydrated] = useState(false);
 
   useEffect(() => {
     fetch("/api/auth/config", { credentials: "same-origin" })
@@ -393,41 +382,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!cloudUser) {
-      setCloudHydrated(false);
-      return;
-    }
-    if (!localStorage.getItem("media-ledger-tour-done-v1")) {
+    if (cloudUser && cloudHydrated && !localStorage.getItem("media-ledger-tour-done-v1")) {
       setTourOpen(true);
     }
-    let cancelled = false;
-    fetch("/api/ledger", { credentials: "same-origin" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (cancelled) return;
-        if (Array.isArray(d?.library)) {
-          setLibrary(d.library);
-        }
-        setCloudHydrated(true);
-      })
-      .catch(() => {
-        if (!cancelled) setCloudHydrated(true);
-      });
-    return () => { cancelled = true; };
-  }, [cloudUser]);
-
-  useEffect(() => {
-    if (!cloudUser || !cloudHydrated) return;
-    const timer = setTimeout(() => {
-      fetch("/api/ledger", {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ library, updatedAt: new Date().toISOString() })
-      }).catch(() => {});
-    }, 650);
-    return () => clearTimeout(timer);
-  }, [library, cloudUser, cloudHydrated]);
+  }, [cloudUser, cloudHydrated]);
 
   const cloudAuth = useMemo(() => ({
     user: cloudUser,
@@ -458,8 +416,6 @@ function App() {
     async logout() {
       await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
       setCloudUser(null);
-      setCloudHydrated(false);
-      setLibrary([]);
       setToast(lang === "ar" ? "تم تسجيل الخروج من الحفظ السحابي" : "Signed out of Cloud Save");
     }
   }), [cloudUser, cloudSupabase, cloudError, lang]);
@@ -532,7 +488,7 @@ function App() {
       localStorage.setItem(STREMIO_SEEN_FP_STORAGE, fp);
       return nextDiff;
     });
-  }, [lang]);
+  }, [lang, setLibrary]);
 
   const handleImportPlatformItems = useCallback((importedItems, platformName) => {
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
@@ -571,7 +527,7 @@ function App() {
         ? `تم الاستيراد من ${platformName}: +${addedCount} جديد و${updatedCount} محدث`
         : `Imported from ${platformName}: +${addedCount} new, ${updatedCount} updated`
     );
-  }, [lang]);
+  }, [lang, setLibrary]);
 
   const [prefs, setPrefs] = useState(() =>
     safeJson(localStorage.getItem("media-ledger-prefs-v1"), {
@@ -685,10 +641,21 @@ function App() {
   }, [lang]);
 
   useEffect(() => {
-    if (cloudUser) {
-      localStorage.setItem("media-ledger-library-v2", JSON.stringify(library));
+    if (cloudUser && cloudHydrated) {
+      try {
+        localStorage.setItem(`media-ledger-library-v2:${encodeURIComponent(cloudUser.sub)}`, JSON.stringify(library));
+      } catch { /* Server sync remains available when browser storage is full. */ }
     }
-  }, [library, cloudUser]);
+  }, [library, cloudUser, cloudHydrated]);
+  useEffect(() => {
+    if (!cloudUser || !["saving", "save-error"].includes(ledgerStatus)) return;
+    const warnUnsaved = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnUnsaved);
+    return () => window.removeEventListener("beforeunload", warnUnsaved);
+  }, [cloudUser, ledgerStatus]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(""), 2800); return () => clearTimeout(timer); }, [toast]);
 
   const navItems = useMemo(() => [
@@ -788,7 +755,7 @@ function App() {
       return [next, ...target];
     });
     setToast(lang === "ar" ? `تم حفظ "${item.title}" في مكتبتك` : `${item.title} saved to your library`);
-  }, [lang]);
+  }, [lang, setLibrary]);
 
   const quickAdd = useCallback((item) => {
     const current = library.find((entry) => entry.id === item.id);
@@ -798,7 +765,7 @@ function App() {
     } else {
       addOrUpdate(item, { watchStatus: "planned", currentEpisode: 0, userScore: 0, notes: "", totalEpisodes: item.episodes || 0 });
     }
-  }, [library, addOrUpdate, lang]);
+  }, [library, addOrUpdate, lang, setLibrary]);
 
   const removeItem = (item) => {
     setLibrary((current) => current.filter((entry) => entry.id !== item.id));
@@ -869,7 +836,7 @@ function App() {
       setToast(logs[0]);
     }
     return logs;
-  }, [executeSearch, lang]);
+  }, [executeSearch, lang, setLibrary]);
 
   // Re-architected Search: cross-provider deduplication + exact/prefix relevance + user taste tie-breaking
   const filteredItems = useMemo(() => {
@@ -1059,6 +1026,22 @@ function App() {
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#090b12", color: "#e2e8f0", gap: "10px" }}>
         <LoaderCircle size={20} className="spin" />
         <span>{lang === "ar" ? "جاري التحقق من جلستك..." : "Checking session..."}</span>
+      </div>
+    );
+  }
+
+  if (cloudUser && !cloudHydrated) {
+    return (
+      <div className="empty-state" role="status" dir={lang === "ar" ? "rtl" : "ltr"}>
+        <Cloud size={28} />
+        <h2>{ledgerStatus === "load-error"
+          ? (lang === "ar" ? "تعذر تحميل مكتبتك" : "Could not load your library")
+          : (lang === "ar" ? "جارٍ تحميل مكتبتك…" : "Loading your library…")}</h2>
+        {ledgerStatus === "load-error" && <>
+          <p>{lang === "ar" ? "أعد المحاولة لتحميل مكتبتك قبل إجراء أي تعديل." : "Retry loading your library before making changes."}</p>
+          <button type="button" className="button button-primary" onClick={retryLedger}>{lang === "ar" ? "إعادة المحاولة" : "Retry"}</button>
+        </>}
+        <button type="button" className="button button-secondary" onClick={cloudAuth.logout}>{lang === "ar" ? "تسجيل الخروج" : "Sign out"}</button>
       </div>
     );
   }
@@ -1472,7 +1455,9 @@ function App() {
             )}
             {renderCardGrid(sortedLibrary, { isLibraryGrid: true })}
             {library.length === 0 && <div className="library-empty-foot"><p>Your collection starts with one title.</p><button className="text-action" type="button" onClick={() => goTo("discover")}>{t(lang, "exploreAll")} <ArrowUpRight size={14} /></button></div>}
-            {library.length > 0 && <div className="library-endnote"><CheckCircleIcon /> Your library is saved privately to your cloud account.</div>}
+            {library.length > 0 && <div className="library-endnote"><CheckCircleIcon /> {ledgerStatus === "saved"
+              ? (lang === "ar" ? "مكتبتك محفوظة في حسابك الخاص." : "Your library is saved to your private account.")
+              : (lang === "ar" ? "توجد تغييرات لم تُحفظ بعد." : "Some changes have not been saved yet.")}</div>}
           </div>}
 
           {activeNav === "analytics" && (
@@ -1600,6 +1585,10 @@ function App() {
           }}
         />
       )}
+      {ledgerStatus === "save-error" && <div className="ledger-sync-error" role="alert">
+        <span>{lang === "ar" ? "تعذر حفظ التغييرات. احتفظ بهذه الصفحة مفتوحة وأعد المحاولة." : "Changes could not be saved. Keep this page open and retry."}</span>
+        <button type="button" className="button button-secondary" onClick={retryLedger}>{lang === "ar" ? "إعادة الحفظ" : "Retry save"}</button>
+      </div>}
       {toast && <div className="toast-message"><Check size={16} />{toast}<button type="button" onClick={() => setToast("")} aria-label="Dismiss message"><X size={14} /></button></div>}
     </div>
   );
