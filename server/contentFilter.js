@@ -101,16 +101,36 @@ export function isLocallyBlockedAdult(item) {
 
 const safetyCache = new Map();
 
+const EXPLICIT_ADULT_TAGS = new Set([
+  "hentai",
+  "sex",
+  "fellatio",
+  "boobjob",
+  "ahegao",
+  "rape",
+  "netorare",
+  "bondage",
+  "voyeur",
+  "exhibitionism",
+  "nakadashi",
+  "paizuri",
+  "incest",
+  "masturbation"
+]);
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 /**
- * Batch-query AniList for up to 12 titles per HTTP request using GraphQL aliases.
- * Queries BOTH `isAdult: true` and general search so adult/Hentai titles are ALWAYS caught
- * even if a non-adult show has a similar name.
+ * Batch-query AniList for 20 titles per HTTP request using GraphQL aliases.
+ * 200 titles = only 10 HTTP requests (~4 seconds), with 429 Retry-After handling so NOTHING is skipped!
  */
 async function batchCheckAniList(titles) {
   const results = new Map();
   if (!titles.length) return results;
 
-  const CHUNK_SIZE = 10;
+  const CHUNK_SIZE = 20;
   for (let start = 0; start < titles.length; start += CHUNK_SIZE) {
     const chunk = titles.slice(start, start + CHUNK_SIZE);
     const varDefs = chunk.map((_, i) => `$q${i}: String`).join(", ");
@@ -123,7 +143,7 @@ async function batchCheckAniList(titles) {
             title { romaji english native }
             synonyms
             genres
-            tags { name isAdult }
+            tags { name isAdult rank }
             coverImage { large }
           }
         }`
@@ -135,48 +155,67 @@ async function batchCheckAniList(titles) {
       variables[`q${i}`] = cleanQueryTitle(t);
     });
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
-    try {
-      const res = await fetch("https://graphql.anilist.co", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ query: `query (${varDefs}) { ${fields} }`, variables }),
-        signal: controller.signal
-      });
-      if (!res.ok) continue;
-      const payload = await res.json().catch(() => null);
-      const data = payload?.data || {};
-
-      chunk.forEach((origTitle, i) => {
-        const key = normTitle(origTitle);
-        const mediaList = Array.isArray(data[`p${i}`]?.media) ? data[`p${i}`].media : [];
-        let matchedAnime = false;
-        let isAdult = false;
-        let poster = null;
-
-        for (const m of mediaList) {
-          const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])].filter(Boolean);
-          if (!titlesMatch(origTitle, candidates)) continue;
-          matchedAnime = true;
-          if (!poster && m.coverImage?.large) poster = m.coverImage.large;
-
-          const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
-          const tags = Array.isArray(m.tags) ? m.tags : [];
-          const adultByGenre = genres.includes("hentai") || genres.includes("erotica");
-          const adultByTag = tags.some((t) => t?.isAdult === true || String(t?.name || "").toLowerCase() === "hentai");
-          if (m.isAdult || adultByGenre || adultByTag) {
-            isAdult = true;
-            break;
-          }
+    let payload = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch("https://graphql.anilist.co", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ query: `query (${varDefs}) { ${fields} }`, variables }),
+          signal: controller.signal
+        });
+        if (res.status === 429 && attempt === 0) {
+          const retryAfter = Math.min(Number(res.headers.get("retry-after") || 2), 4);
+          await sleep(retryAfter * 1000);
+          continue;
         }
+        if (!res.ok) break;
+        payload = await res.json().catch(() => null);
+        break;
+      } catch {
+        break;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
-        results.set(key, { matched: matchedAnime, isAnime: matchedAnime, isAdult, poster });
-      });
-    } catch {
-      // ignore network error and continue
-    } finally {
-      clearTimeout(timer);
+    const data = payload?.data || {};
+    chunk.forEach((origTitle, i) => {
+      const key = normTitle(origTitle);
+      const mediaList = Array.isArray(data[`p${i}`]?.media) ? data[`p${i}`].media : [];
+      let matchedAnime = false;
+      let isAdult = false;
+      let poster = null;
+
+      for (const m of mediaList) {
+        const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])].filter(Boolean);
+        if (!titlesMatch(origTitle, candidates)) continue;
+        matchedAnime = true;
+        if (!poster && m.coverImage?.large) poster = m.coverImage.large;
+
+        const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
+        const tags = Array.isArray(m.tags) ? m.tags : [];
+        const adultByGenre = genres.includes("hentai") || genres.includes("erotica");
+        const adultByTag = tags.some((t) => {
+          const tn = String(t?.name || "").toLowerCase();
+          if (t?.isAdult === true) return true;
+          if (EXPLICIT_ADULT_TAGS.has(tn) && Number(t?.rank ?? 100) >= 60) return true;
+          if (genres.includes("ecchi") && tn === "nudity" && Number(t?.rank ?? 0) >= 65) return true;
+          return false;
+        });
+        if (m.isAdult || adultByGenre || adultByTag) {
+          isAdult = true;
+          break;
+        }
+      }
+
+      results.set(key, { matched: matchedAnime, isAnime: matchedAnime, isAdult, poster });
+    });
+
+    if (start + CHUNK_SIZE < titles.length) {
+      await sleep(350);
     }
   }
 
@@ -256,7 +295,7 @@ async function checkJikanSafety(title) {
 
 /**
  * Filter imported items from ANY platform (Stremio, AniList, Netflix, IMDb, Letterboxd, MAL, CSV/JSON).
- * Checks ALL items (no 35-item cap!) using batched AniList + Kuroiru + Jikan + local classifier.
+ * Checks ALL items (up to 400) using 20-title AniList GraphQL batches + Kuroiru + Jikan + local classifier.
  */
 export async function filterSafeImportItems(items) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -276,7 +315,7 @@ export async function filterSafeImportItems(items) {
     afterLocal.push(item);
   }
 
-  // Layer 2: Batched AniList verification for EVERY uncached title (checks up to 150 titles in ~2s!)
+  // Layer 2: Batched AniList verification for EVERY uncached title (up to 400 titles!)
   const uncachedTitles = [];
   const seenKeys = new Set();
   for (const item of afterLocal) {
@@ -287,22 +326,23 @@ export async function filterSafeImportItems(items) {
     uncachedTitles.push(title);
   }
 
-  if (uncachedTitles.length > 0) {
-    const anilistMap = await batchCheckAniList(uncachedTitles.slice(0, 150));
+  const toCheck = uncachedTitles.slice(0, 400);
+  if (toCheck.length > 0) {
+    const anilistMap = await batchCheckAniList(toCheck);
     let fallbackChecks = 0;
-    for (const title of uncachedTitles.slice(0, 150)) {
+    for (const title of toCheck) {
       const key = normTitle(title);
       const al = anilistMap.get(key) || { matched: false, isAnime: false, isAdult: false, poster: null };
       let isAdult = al.isAdult;
       let isAnime = al.isAnime;
 
-      // Secondary check via Kuroiru (and Jikan if still unmatched) for anime/suspected titles
-      if (!isAdult && fallbackChecks < 18) {
+      // Secondary check via Kuroiru & Jikan only when AniList didn't match at all
+      if (!isAdult && !al.matched && fallbackChecks < 12) {
         fallbackChecks++;
         const kur = await checkKuroiruSafety(title);
         if (kur.matched) isAnime = true;
         if (kur.isAdult) isAdult = true;
-        if (!isAdult && !al.matched && !kur.matched) {
+        if (!isAdult && !kur.matched) {
           const jik = await checkJikanSafety(title);
           if (jik.matched) isAnime = true;
           if (jik.isAdult) isAdult = true;

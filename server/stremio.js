@@ -48,19 +48,41 @@ function parseEpisodeFromVideoId(videoId) {
   return 0;
 }
 
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .trim();
+}
+
+const ADDON_GARBAGE_RE = /\b(has been moved|addon|update required|deprecated|install new|server error|not found)\b/i;
+
+function dedupeKey(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/\(\d{4}\)/g, " ")
+    .replace(/[^a-z0-9\u0600-\u06ff\u3040-\u30ff\u4e00-\u9fff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * استخراج كل الأعمال التي فتحها أو شاهدها المستخدم (أفلام، مسلسلات، أنمي) من Stremio،
  * حتى لو لم يُضفها للمكتبة (temp/removed) أو شاهد جزءاً فقط من الحلقة بدون علامة صح.
  */
 export function extractStremioWatchedItems(rawLibrary) {
   if (!Array.isArray(rawLibrary)) return [];
-  const results = [];
+  const byTitle = new Map();
 
   for (const entry of rawLibrary) {
     if (!entry || typeof entry !== "object") continue;
-    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    const name = decodeHtmlEntities(typeof entry.name === "string" ? entry.name.trim() : "");
     const id = typeof entry._id === "string" ? entry._id.trim() : "";
     if (!name || !id) continue;
+    if (ADDON_GARBAGE_RE.test(name)) continue;
 
     const type = typeof entry.type === "string" ? entry.type.toLowerCase() : "series";
     const state = entry.state && typeof entry.state === "object" ? entry.state : {};
@@ -93,7 +115,7 @@ export function extractStremioWatchedItems(rawLibrary) {
       watchedCount = Math.max(watchedCount, videoEp, stateEp, 1);
     }
 
-    results.push({
+    const candidate = {
       id,
       name,
       type,
@@ -101,9 +123,27 @@ export function extractStremioWatchedItems(rawLibrary) {
       watchedCount,
       lastWatched: hasLastWatched ? state.lastWatched : null,
       lastVideoId
-    });
+    };
+
+    const key = dedupeKey(name) || id.toLowerCase();
+    const existing = byTitle.get(key);
+    if (!existing) {
+      byTitle.set(key, candidate);
+    } else {
+      const existingTs = existing.lastWatched ? Date.parse(existing.lastWatched) || 0 : 0;
+      const candTs = candidate.lastWatched ? Date.parse(candidate.lastWatched) || 0 : 0;
+      byTitle.set(key, {
+        ...existing,
+        type: existing.type === "anime" || candidate.type === "anime" ? "anime" : existing.type,
+        poster: existing.poster || candidate.poster,
+        watchedCount: Math.max(existing.watchedCount, candidate.watchedCount),
+        lastWatched: candTs > existingTs ? candidate.lastWatched : existing.lastWatched,
+        lastVideoId: candTs > existingTs ? candidate.lastVideoId : existing.lastVideoId
+      });
+    }
   }
 
+  const results = [...byTitle.values()];
   results.sort((a, b) => {
     const ta = a.lastWatched ? Date.parse(a.lastWatched) || 0 : 0;
     const tb = b.lastWatched ? Date.parse(b.lastWatched) || 0 : 0;
