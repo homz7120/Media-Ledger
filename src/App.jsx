@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, BookmarkPlus, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Clapperboard, Clock3, Compass, Download, Film, Flame, Github, Globe,
+  Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu,
   Play, Plus, Search, Settings2, Sparkles, Star, Tv, X, CheckCheck,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
@@ -10,6 +10,9 @@ import {
 import "./styles.css";
 import AIAssistantModal from "./AIAssistantModal.jsx";
 import AIChatDrawer from "./AIChatDrawer.jsx";
+import CloudSaveModal from "./CloudSaveModal.jsx";
+import StremioCanvasModal from "./StremioCanvasModal.jsx";
+import { buildMediaStremioDiff, fetchStremioWatched, STREMIO_AUTH_KEY_STORAGE } from "./stremioSync.js";
 import { t } from "./i18n.js";
 import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recommendationsAndSearch.js";
 
@@ -244,6 +247,150 @@ function App() {
   const [importError, setImportError] = useState("");
   const [importInfo, setImportInfo] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [stremioOpen, setStremioOpen] = useState(false);
+  const [stremioDiff, setStremioDiff] = useState(null);
+  const [cloudUser, setCloudUser] = useState(null);
+  const [cloudSupabase, setCloudSupabase] = useState(false);
+  const [cloudError, setCloudError] = useState("");
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/auth/config", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((d) => setCloudSupabase(Boolean(d?.supabaseEnabled)))
+      .catch(() => {});
+    fetch("/api/auth/me", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : { user: null }))
+      .then((d) => setCloudUser(d?.user || null))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUser) {
+      setCloudHydrated(false);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/ledger", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled) return;
+        if (Array.isArray(d?.items) && d.items.length > 0) {
+          setLibrary(d.items);
+        }
+        setCloudHydrated(true);
+      })
+      .catch(() => {
+        if (!cancelled) setCloudHydrated(true);
+      });
+    return () => { cancelled = true; };
+  }, [cloudUser]);
+
+  useEffect(() => {
+    if (!cloudUser || !cloudHydrated) return;
+    const timer = setTimeout(() => {
+      fetch("/api/ledger", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: library })
+      }).catch(() => {});
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [library, cloudUser, cloudHydrated]);
+
+  const cloudAuth = useMemo(() => ({
+    user: cloudUser,
+    supabaseEnabled: cloudSupabase,
+    error: cloudError,
+    async signInWithEmail(email, password) {
+      setCloudError("");
+      try {
+        const res = await fetch("/api/auth/email", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setCloudError(data?.error || "تعذر تسجيل الدخول.");
+          return false;
+        }
+        setCloudUser(data.user || null);
+        setToast(lang === "ar" ? "تم الاتصال بالحفظ السحابي" : "Connected to Cloud Save");
+        return true;
+      } catch {
+        setCloudError("تعذر الاتصال بالخادم.");
+        return false;
+      }
+    },
+    async logout() {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      setCloudUser(null);
+      setCloudHydrated(false);
+      setToast(lang === "ar" ? "تم تسجيل الخروج من الحفظ السحابي" : "Signed out of Cloud Save");
+    }
+  }), [cloudUser, cloudSupabase, cloudError, lang]);
+
+  useEffect(() => {
+    const key = localStorage.getItem(STREMIO_AUTH_KEY_STORAGE);
+    if (!key) return;
+    let cancelled = false;
+    fetchStremioWatched(key)
+      .then(({ items: stremioItems }) => {
+        if (cancelled) return;
+        const computed = buildMediaStremioDiff(stremioItems, library);
+        setStremioDiff(computed);
+        if (computed.updates.length > 0 || computed.newItems.length > 0) {
+          setStremioOpen(true);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleApplyStremio = useCallback((updates, newItems) => {
+    const now = new Date().toISOString();
+    setLibrary((prev) => {
+      const next = prev.map((entry) => {
+        const u = updates.find((x) => x.libraryId === entry.id);
+        if (!u) return entry;
+        return {
+          ...entry,
+          currentEpisode: u.proposedEpisode,
+          totalEpisodes: Math.max(Number(entry.totalEpisodes || 0), u.proposedEpisode),
+          watchStatus: u.proposedStatus,
+          updatedAt: now
+        };
+      });
+      for (const n of newItems) {
+        if (next.some((x) => x.id === n.stremioId)) continue;
+        next.unshift({
+          id: n.stremioId,
+          title: n.title,
+          mediaType: n.category,
+          category: n.category,
+          poster: n.poster || "",
+          watchStatus: n.watchStatus,
+          currentEpisode: n.currentEpisode,
+          totalEpisodes: n.totalEpisodes,
+          userScore: 0,
+          updatedAt: now
+        });
+      }
+      return next;
+    });
+    const total = updates.length + newItems.length;
+    setToast(lang === "ar" ? `تم تطبيق ${total} تحديث من Stremio` : `Applied ${total} Stremio updates`);
+    setStremioDiff((prev) => (prev ? {
+      ...prev,
+      updates: prev.updates.filter((u) => !updates.some((x) => x.libraryId === u.libraryId)),
+      newItems: prev.newItems.filter((n) => !newItems.some((x) => x.stremioId === n.stremioId))
+    } : prev));
+  }, [lang]);
 
   useEffect(() => {
     localStorage.setItem("media-ledger-lang", lang);
@@ -687,6 +834,29 @@ function App() {
               <Bot size={15} />
               <span>{t(lang, "aiChatButton")}</span>
             </button>
+            <button
+              className="icon-button topbar-icon"
+              type="button"
+              onClick={() => setStremioOpen(true)}
+              aria-label="Stremio Sync"
+              title={lang === "ar" ? "مزامنة Stremio (أفلام، مسلسلات، أنمي)" : "Stremio Sync"}
+              style={{ position: "relative" }}
+            >
+              <Tv size={18} />
+              {stremioDiff && (stremioDiff.updates.length + stremioDiff.newItems.length) > 0 && (
+                <span style={{ position: "absolute", top: 2, right: 2, width: 8, height: 8, borderRadius: "50%", background: "#34d399" }} />
+              )}
+            </button>
+            <button
+              className="icon-button topbar-icon"
+              type="button"
+              onClick={() => setCloudOpen(true)}
+              aria-label="Cloud Save"
+              title={cloudUser ? (lang === "ar" ? `الحفظ السحابي: ${cloudUser.email}` : `Cloud Save: ${cloudUser.email}`) : (lang === "ar" ? "الحفظ السحابي" : "Cloud Save")}
+              style={cloudUser ? { color: "#34d399" } : undefined}
+            >
+              <Cloud size={18} />
+            </button>
             <button className="icon-button topbar-icon" type="button" onClick={() => setSettingsOpen(true)} aria-label="Settings"><Settings2 size={18} /></button>
             <div className="topbar-avatar">ML</div>
           </div>
@@ -937,6 +1107,16 @@ function App() {
         health={health}
         onExecuteActions={handleExecuteAIActions}
       />
+      {cloudOpen && <CloudSaveModal auth={cloudAuth} onClose={() => setCloudOpen(false)} />}
+      {stremioOpen && (
+        <StremioCanvasModal
+          library={library}
+          initialDiff={stremioDiff}
+          onDiffUpdated={setStremioDiff}
+          onApply={handleApplyStremio}
+          onClose={() => setStremioOpen(false)}
+        />
+      )}
       {toast && <div className="toast-message"><Check size={16} />{toast}<button type="button" onClick={() => setToast("")} aria-label="Dismiss message"><X size={14} /></button></div>}
     </div>
   );

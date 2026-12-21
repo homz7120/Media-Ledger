@@ -4,6 +4,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import {
+  clearSessionCookie,
+  createSessionToken,
+  getSessionUser,
+  getSupabaseConfig,
+  loginOrRegisterCloudAccount,
+  readMediaLedger,
+  setSessionCookie,
+  writeMediaLedger
+} from "./cloudAuth.js";
+import {
+  extractStremioWatchedItems,
+  fetchStremioWatchedLibrary,
+  loginStremio
+} from "./stremio.js";
 import { buildWatchSchedule } from "../src/schedulePlanner.js";
 import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSearch.js";
 import { parseLocalAICommand } from "../src/aiController.js";
@@ -691,6 +706,98 @@ app.post("/api/ai-chat", async (req, res) => {
       actions: localPlan.actions,
       reply: localPlan.reply
     });
+  }
+});
+
+// ---- Cloud Save Auth & Per-Account Ledger ----
+app.get("/api/auth/config", (_req, res) => {
+  res.json({
+    emailCloudEnabled: true,
+    supabaseEnabled: Boolean(getSupabaseConfig()),
+    serverGeminiConfigured: Boolean(GEMINI_API_KEY)
+  });
+});
+
+app.get("/api/auth/me", (req, res) => {
+  res.json({ user: getSessionUser(req) });
+});
+
+app.post("/api/auth/email", async (req, res) => {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const { user, created } = await loginOrRegisterCloudAccount(email, password);
+    const token = createSessionToken(user);
+    setSessionCookie(res, token);
+    res.json({ user, created });
+  } catch (err) {
+    res.status(401).json({ error: err?.message || "تعذر تسجيل الدخول." });
+  }
+});
+
+app.post("/api/auth/logout", (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.get("/api/ledger", async (req, res, next) => {
+  try {
+    const user = getSessionUser(req);
+    const stored = await readMediaLedger(user?.sub ?? null);
+    if (!stored) return res.json({ library: null, updatedAt: null });
+    res.json(stored);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put("/api/ledger", async (req, res, next) => {
+  try {
+    const { library, updatedAt } = req.body ?? {};
+    if (!Array.isArray(library)) {
+      return res.status(400).json({ error: "library must be an array" });
+    }
+    const user = getSessionUser(req);
+    const saved = await writeMediaLedger(
+      library,
+      typeof updatedAt === "string" && updatedAt ? updatedAt : new Date().toISOString(),
+      user?.sub ?? null
+    );
+    res.json({ ok: true, updatedAt: saved.updatedAt, count: saved.library.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Stremio Sync (Movies + TV Series + Anime) ----
+app.post("/api/stremio/login", async (req, res) => {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!email || !password) {
+      return res.status(400).json({ error: "يرجى إدخال البريد الإلكتروني وكلمة المرور." });
+    }
+    const session = await loginStremio(email, password);
+    res.json(session);
+  } catch (err) {
+    res.status(401).json({ error: err?.message || "تعذر تسجيل الدخول إلى Stremio." });
+  }
+});
+
+app.post("/api/stremio/library", async (req, res) => {
+  try {
+    if (Array.isArray(req.body?.rawLibrary)) {
+      const items = extractStremioWatchedItems(req.body.rawLibrary);
+      return res.json({ items, syncedAt: new Date().toISOString() });
+    }
+    const authKey = typeof req.body?.authKey === "string" ? req.body.authKey.trim() : "";
+    if (!authKey || authKey.length < 10) {
+      return res.status(400).json({ error: "مفتاح جلسة Stremio غير صالح." });
+    }
+    const items = await fetchStremioWatchedLibrary(authKey);
+    res.json({ items, syncedAt: new Date().toISOString() });
+  } catch (err) {
+    res.status(502).json({ error: err?.message || "تعذر جلب مكتبة Stremio." });
   }
 });
 
