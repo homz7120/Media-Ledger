@@ -19,6 +19,92 @@ export function publicationStatus(value) {
   if (/ongoing|releasing|publishing/.test(v)) return "ongoing";
   return "unknown";
 }
+function extractFeedImage(entry) {
+  const candidates = [
+    ...list(entry["media:content"]).map((m) => m?.["@_url"]),
+    ...list(entry["media:thumbnail"]).map((m) => m?.["@_url"]),
+    ...list(entry.enclosure).filter((e) => !e?.["@_type"] || String(e["@_type"]).startsWith("image/")).map((e) => e?.["@_url"]),
+    entry["media:group"]?.["media:content"]?.["@_url"],
+    entry["media:group"]?.["media:thumbnail"]?.["@_url"]
+  ];
+  for (const raw of candidates) {
+    const u = safeLink(raw);
+    if (u) return u;
+  }
+  const htmlBlob = [
+    entry["content:encoded"],
+    typeof entry.content === "object" ? entry.content?.["#text"] : entry.content,
+    typeof entry.description === "object" ? entry.description?.["#text"] : entry.description,
+    typeof entry.summary === "object" ? entry.summary?.["#text"] : entry.summary
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const imgMatch = htmlBlob.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (imgMatch?.[1]) {
+    const u = safeLink(imgMatch[1].replace(/&amp;/g, "&"));
+    if (u) return u;
+  }
+  return "";
+}
+
+const ogImageCache = new Map();
+
+async function fetchArticleOgImage(articleUrl) {
+  const safe = safeLink(articleUrl);
+  if (!safe) return "";
+  if (ogImageCache.has(safe)) return ogImageCache.get(safe);
+  try {
+    const res = await fetch(safe, {
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "User-Agent": "Mozilla/5.0 (compatible; MediaLedger/3.0; +https://github.com/homz7120/Media-Ledger)"
+      }
+    });
+    if (!res.ok) {
+      ogImageCache.set(safe, "");
+      return "";
+    }
+    const html = (await res.text()).slice(0, 80_000);
+    const patterns = [
+      /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+      /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m?.[1]) {
+        const imgUrl = safeLink(m[1].replace(/&amp;/g, "&"));
+        if (imgUrl && !/avatar|icon|logo-small|1x1/i.test(imgUrl)) {
+          ogImageCache.set(safe, imgUrl);
+          return imgUrl;
+        }
+      }
+    }
+    ogImageCache.set(safe, "");
+    return "";
+  } catch {
+    ogImageCache.set(safe, "");
+    return "";
+  }
+}
+
+async function enrichNewsImages(items) {
+  const missing = items.filter((item) => !item.image).slice(0, 20);
+  if (!missing.length) return items;
+  for (let i = 0; i < missing.length; i += 5) {
+    const batch = missing.slice(i, i + 5);
+    await Promise.all(
+      batch.map(async (item) => {
+        const img = await fetchArticleOgImage(item.url);
+        if (img) item.image = img;
+      })
+    );
+  }
+  return items;
+}
+
 export function parseNews(xml, source) {
   if (!/^\s*<\?xml|^\s*<(rss|feed)\b/i.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("Invalid feed");
   const parsed = parser.parse(xml);
@@ -46,6 +132,7 @@ export function parseNews(xml, source) {
     const comeback = types.includes("manga") && /resum(?:e|es|ed|ing|ption)|return(?:s|ing)?|end(?:s|ing)?\s+(?:its\s+)?hiatus|comeback/i.test(title)
       && /manga|manhwa|manhua|hiatus|serialization/i.test(title);
     return [{ id: url, title, url, publishedAt: date.toISOString(), source: source.name, types, comeback,
+      image: extractFeedImage(entry),
       summary: plain(entry.description || entry.summary).slice(0, 280) }];
   });
 }
@@ -67,7 +154,11 @@ export async function getNews() {
   const promise = Promise.all(NEWS_SOURCES.map(async (source) => {
     try { return { source: { ...source, available: true }, items: parseNews(await fetchResource(source.url, false), source) }; }
     catch { return { source: { ...source, available: false }, items: [] }; }
-  })).then((results) => ({ items: selectNews(results.flatMap((x) => x.items)), sources: results.map((x) => x.source), fetchedAt: new Date().toISOString() }));
+  })).then(async (results) => {
+    const merged = selectNews(results.flatMap((x) => x.items));
+    await enrichNewsImages(merged);
+    return { items: merged, sources: results.map((x) => x.source), fetchedAt: new Date().toISOString() };
+  });
   newsCache = { expires: Date.now() + 600000, promise };
   return promise;
 }

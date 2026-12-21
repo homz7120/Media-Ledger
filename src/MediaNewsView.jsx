@@ -34,6 +34,18 @@ export default function MediaNewsView({ lang, library, initialType = "all" }) {
       {data?.sources?.some((x) => !x.available) && <p role="status" className="hub-note">{ar ? "بعض المصادر غير متاحة: " : "Some sources are unavailable: "}{data.sources.filter((x) => !x.available).map((x) => x.name).join(", ")}</p>}
       {!items.length && <p className="hub-empty">{ar ? "لا توجد أخبار مطابقة في الخلاصات الحالية. جرّب توسيع الفلاتر." : "No matching stories in the current feeds. Try broader filters."}</p>}
       <div className="news-grid">{items.map((item) => <article className="news-card" key={item.id}>
+        {item.image && (
+          <a href={item.url} target="_blank" rel="noreferrer" className="news-image-link" style={{ display: "block", marginBottom: "10px", borderRadius: "10px", overflow: "hidden", aspectRatio: "16 / 9", background: "rgba(255,255,255,0.04)" }}>
+            <img
+              src={item.image}
+              alt={item.title}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={(e) => { e.currentTarget.parentElement.style.display = "none"; }}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          </a>
+        )}
         <div className="news-meta"><span>{item.source}</span><time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleDateString(ar ? "ar" : "en")}</time></div>
         {item.comeback && <span className="publication-badge hiatus">{ar ? "تغطية العودة" : "Return coverage"}</span>}
         <h2><a href={item.url} target="_blank" rel="noreferrer">{item.title} <ExternalLink size={14} /></a></h2>
