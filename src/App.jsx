@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, BookmarkPlus, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe,
+  Activity, BarChart3, BookmarkPlus, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe, HelpCircle,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu,
   Play, Plus, Search, Settings2, Sparkles, Star, Tv, X, CheckCheck,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
@@ -12,6 +12,10 @@ import AIAssistantModal from "./AIAssistantModal.jsx";
 import AIChatDrawer from "./AIChatDrawer.jsx";
 import CloudSaveModal from "./CloudSaveModal.jsx";
 import StremioCanvasModal from "./StremioCanvasModal.jsx";
+import PublicAuthGate from "./PublicAuthGate.jsx";
+import PlatformImportModal from "./PlatformImportModal.jsx";
+import OnboardingTour from "./OnboardingTour.jsx";
+import AnalyticsView from "./AnalyticsView.jsx";
 import { buildMediaStremioDiff, fetchStremioWatched, STREMIO_AUTH_KEY_STORAGE } from "./stremioSync.js";
 import { t } from "./i18n.js";
 import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recommendationsAndSearch.js";
@@ -249,8 +253,11 @@ function App() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [cloudOpen, setCloudOpen] = useState(false);
   const [stremioOpen, setStremioOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [stremioDiff, setStremioDiff] = useState(null);
   const [cloudUser, setCloudUser] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [cloudSupabase, setCloudSupabase] = useState(false);
   const [cloudError, setCloudError] = useState("");
   const [cloudHydrated, setCloudHydrated] = useState(false);
@@ -263,7 +270,8 @@ function App() {
     fetch("/api/auth/me", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : { user: null }))
       .then((d) => setCloudUser(d?.user || null))
-      .catch(() => {});
+      .catch(() => setCloudUser(null))
+      .finally(() => setAuthChecked(true));
   }, []);
 
   useEffect(() => {
@@ -271,13 +279,16 @@ function App() {
       setCloudHydrated(false);
       return;
     }
+    if (!localStorage.getItem("media-ledger-tour-done-v1")) {
+      setTourOpen(true);
+    }
     let cancelled = false;
     fetch("/api/ledger", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled) return;
-        if (Array.isArray(d?.items) && d.items.length > 0) {
-          setLibrary(d.items);
+        if (Array.isArray(d?.library)) {
+          setLibrary(d.library);
         }
         setCloudHydrated(true);
       })
@@ -294,7 +305,7 @@ function App() {
         method: "PUT",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items: library })
+        body: JSON.stringify({ library, updatedAt: new Date().toISOString() })
       }).catch(() => {});
     }, 650);
     return () => clearTimeout(timer);
@@ -330,11 +341,13 @@ function App() {
       await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
       setCloudUser(null);
       setCloudHydrated(false);
+      setLibrary([]);
       setToast(lang === "ar" ? "تم تسجيل الخروج من الحفظ السحابي" : "Signed out of Cloud Save");
     }
   }), [cloudUser, cloudSupabase, cloudError, lang]);
 
   useEffect(() => {
+    if (!cloudUser) return;
     const key = localStorage.getItem(STREMIO_AUTH_KEY_STORAGE);
     if (!key) return;
     let cancelled = false;
@@ -350,7 +363,7 @@ function App() {
       .catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [cloudUser]);
 
   const handleApplyStremio = useCallback((updates, newItems) => {
     const now = new Date().toISOString();
@@ -392,19 +405,63 @@ function App() {
     } : prev));
   }, [lang]);
 
+  const handleImportPlatformItems = useCallback((importedItems, platformName) => {
+    const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
+    const now = new Date().toISOString();
+    let addedCount = 0;
+    let updatedCount = 0;
+    setLibrary((prev) => {
+      const next = [...prev];
+      for (const item of importedItems) {
+        const key = norm(item.title);
+        if (!key) continue;
+        const idx = next.findIndex((x) => x.id === item.id || norm(x.title) === key);
+        if (idx >= 0) {
+          const existing = next[idx];
+          const newEp = Math.max(Number(existing.currentEpisode || 0), Number(item.currentEpisode || 0));
+          const newTotal = Math.max(Number(existing.totalEpisodes || 0), Number(item.totalEpisodes || 0), newEp);
+          next[idx] = {
+            ...existing,
+            currentEpisode: newEp,
+            totalEpisodes: newTotal,
+            poster: existing.poster || item.poster || "",
+            genres: existing.genres?.length ? existing.genres : (item.genres || []),
+            userScore: Number(existing.userScore || 0) || Number(item.userScore || 0),
+            updatedAt: now
+          };
+          updatedCount++;
+        } else {
+          next.unshift({ ...item, updatedAt: now });
+          addedCount++;
+        }
+      }
+      return next;
+    });
+    setToast(
+      lang === "ar"
+        ? `تم الاستيراد من ${platformName}: +${addedCount} جديد و${updatedCount} محدث`
+        : `Imported from ${platformName}: +${addedCount} new, ${updatedCount} updated`
+    );
+  }, [lang]);
+
   useEffect(() => {
     localStorage.setItem("media-ledger-lang", lang);
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   }, [lang]);
 
-  useEffect(() => { localStorage.setItem("media-ledger-library-v2", JSON.stringify(library)); }, [library]);
+  useEffect(() => {
+    if (cloudUser) {
+      localStorage.setItem("media-ledger-library-v2", JSON.stringify(library));
+    }
+  }, [library, cloudUser]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(""), 2800); return () => clearTimeout(timer); }, [toast]);
 
   const navItems = useMemo(() => [
     { id: "home", label: t(lang, "navHome"), icon: Home },
     { id: "discover", label: t(lang, "navDiscover"), icon: Compass },
     { id: "library", label: t(lang, "navLibrary"), icon: Layers3 },
+    { id: "analytics", label: lang === "ar" ? "الإحصاءات" : "Analytics", icon: BarChart3 },
     { id: "schedule", label: t(lang, "navSchedule"), icon: CalendarDays }
   ], [lang]);
 
@@ -700,6 +757,25 @@ function App() {
       />
     );
 
+  if (!authChecked) {
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#090b12", color: "#e2e8f0", gap: "10px" }}>
+        <LoaderCircle size={20} className="spin" />
+        <span>{lang === "ar" ? "جاري التحقق من جلستك..." : "Checking session..."}</span>
+      </div>
+    );
+  }
+
+  if (!cloudUser) {
+    return (
+      <PublicAuthGate
+        auth={cloudAuth}
+        lang={lang}
+        onToggleLang={() => setLang((prev) => (prev === "ar" ? "en" : "ar"))}
+      />
+    );
+  }
+
   return (
     <div className={`app-shell ${lang === "ar" ? "rtl-shell" : "ltr-shell"}`}>
       {mobileMenu && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMobileMenu(false)} />}
@@ -835,29 +911,58 @@ function App() {
               <span>{t(lang, "aiChatButton")}</span>
             </button>
             <button
-              className="icon-button topbar-icon"
+              className="button button-secondary"
+              type="button"
+              onClick={() => setImportOpen(true)}
+              aria-label="Import from platforms"
+              style={{ padding: "8px 13px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+            >
+              <Upload size={15} />
+              <span>{lang === "ar" ? "استيراد منصات" : "Import"}</span>
+            </button>
+            <button
+              className="button button-secondary"
               type="button"
               onClick={() => setStremioOpen(true)}
               aria-label="Stremio Sync"
-              title={lang === "ar" ? "مزامنة Stremio (أفلام، مسلسلات، أنمي)" : "Stremio Sync"}
-              style={{ position: "relative" }}
+              style={{ position: "relative", padding: "8px 13px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
             >
-              <Tv size={18} />
+              <Tv size={15} />
+              <span>Stremio</span>
               {stremioDiff && (stremioDiff.updates.length + stremioDiff.newItems.length) > 0 && (
-                <span style={{ position: "absolute", top: 2, right: 2, width: 8, height: 8, borderRadius: "50%", background: "#34d399" }} />
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#34d399", display: "inline-block" }} />
               )}
             </button>
             <button
-              className="icon-button topbar-icon"
+              className="button button-secondary"
               type="button"
               onClick={() => setCloudOpen(true)}
               aria-label="Cloud Save"
-              title={cloudUser ? (lang === "ar" ? `الحفظ السحابي: ${cloudUser.email}` : `Cloud Save: ${cloudUser.email}`) : (lang === "ar" ? "الحفظ السحابي" : "Cloud Save")}
-              style={cloudUser ? { color: "#34d399" } : undefined}
+              style={{ padding: "8px 13px", fontSize: "0.82rem", whiteSpace: "nowrap", ...(cloudUser ? { borderColor: "rgba(52,211,153,0.45)", color: "#6ee7b7" } : {}) }}
             >
-              <Cloud size={18} />
+              <Cloud size={15} />
+              <span>{lang === "ar" ? "حسابي السحابي" : "Cloud"}</span>
             </button>
-            <button className="icon-button topbar-icon" type="button" onClick={() => setSettingsOpen(true)} aria-label="Settings"><Settings2 size={18} /></button>
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => setTourOpen(true)}
+              aria-label="Guided Tour"
+              style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+            >
+              <HelpCircle size={15} />
+              <span>{lang === "ar" ? "جولة" : "Tour"}</span>
+            </button>
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Settings"
+              style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+            >
+              <Settings2 size={15} />
+              <span>{lang === "ar" ? "الإعدادات" : "Settings"}</span>
+            </button>
             <div className="topbar-avatar">ML</div>
           </div>
         </header>
@@ -1038,6 +1143,15 @@ function App() {
             {library.length > 0 && <div className="library-endnote"><CheckCircleIcon /> Your library is saved locally in this browser. Export a backup to move it to another device.</div>}
           </div>}
 
+          {activeNav === "analytics" && (
+            <AnalyticsView
+              library={library}
+              lang={lang}
+              onOpenItem={(item) => setSelected(item)}
+              onGoDiscover={() => goTo("discover")}
+            />
+          )}
+
           {activeNav === "schedule" && <div className="page-view">
             <div className="page-heading-block"><div><p className="eyebrow"><CalendarClock size={13} /> {t(lang, "scheduleEyebrow")}</p><h1>{t(lang, "scheduleTitle")}<span>.</span></h1><p className="welcome-sub">{t(lang, "scheduleSub")}</p></div><span className="live-badge"><span /> LIVE DATA</span></div>
             <div className="schedule-controls">
@@ -1108,6 +1222,23 @@ function App() {
         onExecuteActions={handleExecuteAIActions}
       />
       {cloudOpen && <CloudSaveModal auth={cloudAuth} onClose={() => setCloudOpen(false)} />}
+      {importOpen && (
+        <PlatformImportModal
+          lang={lang}
+          onImportItems={handleImportPlatformItems}
+          onOpenStremio={() => setStremioOpen(true)}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
+      {tourOpen && (
+        <OnboardingTour
+          lang={lang}
+          onClose={() => {
+            localStorage.setItem("media-ledger-tour-done-v1", "1");
+            setTourOpen(false);
+          }}
+        />
+      )}
       {stremioOpen && (
         <StremioCanvasModal
           library={library}

@@ -835,6 +835,7 @@ app.post("/api/ai-chat", async (req, res) => {
 // ---- Cloud Save Auth & Per-Account Ledger ----
 app.get("/api/auth/config", (_req, res) => {
   res.json({
+    publicEdition: true,
     emailCloudEnabled: true,
     supabaseEnabled: Boolean(getSupabaseConfig()),
     serverGeminiConfigured: Boolean(GEMINI_API_KEY)
@@ -866,8 +867,11 @@ app.post("/api/auth/logout", (_req, res) => {
 app.get("/api/ledger", async (req, res, next) => {
   try {
     const user = getSessionUser(req);
-    const stored = await readMediaLedger(user?.sub ?? null);
-    if (!stored) return res.json({ library: null, updatedAt: null });
+    if (!user?.sub) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول للوصول إلى مكتبتك الخاصة." });
+    }
+    const stored = await readMediaLedger(user.sub);
+    if (!stored) return res.json({ library: [], updatedAt: null });
     res.json(stored);
   } catch (err) {
     next(err);
@@ -876,19 +880,108 @@ app.get("/api/ledger", async (req, res, next) => {
 
 app.put("/api/ledger", async (req, res, next) => {
   try {
+    const user = getSessionUser(req);
+    if (!user?.sub) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول لحفظ مكتبتك الخاصة." });
+    }
     const { library, updatedAt } = req.body ?? {};
     if (!Array.isArray(library)) {
       return res.status(400).json({ error: "library must be an array" });
     }
-    const user = getSessionUser(req);
     const saved = await writeMediaLedger(
       library,
       typeof updatedAt === "string" && updatedAt ? updatedAt : new Date().toISOString(),
-      user?.sub ?? null
+      user.sub
     );
     res.json({ ok: true, updatedAt: saved.updatedAt, count: saved.library.length });
   } catch (err) {
     next(err);
+  }
+});
+
+// ---- Direct Platform Account Import (AniList public username, including 18+/Hentai) ----
+app.post("/api/import/anilist", async (req, res) => {
+  try {
+    const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+    if (!username) {
+      return res.status(400).json({ error: "يرجى إدخال اسم المستخدم في AniList." });
+    }
+    const gql = `query ($userName: String) {
+      MediaListCollection(userName: $userName, type: ANIME) {
+        lists {
+          status
+          entries {
+            status
+            score(format: POINT_10)
+            progress
+            media {
+              id
+              isAdult
+              title { english romaji native }
+              coverImage { extraLarge large }
+              bannerImage
+              episodes
+              seasonYear
+              averageScore
+              genres
+              description(asHtml: false)
+            }
+          }
+        }
+      }
+    }`;
+    const apiRes = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: gql, variables: { userName: username } })
+    });
+    const payload = await apiRes.json().catch(() => null);
+    if (!apiRes.ok || payload?.errors?.length) {
+      const msg = payload?.errors?.[0]?.message || `AniList HTTP ${apiRes.status}`;
+      return res.status(404).json({ error: `تعذر جلب قائمة AniList: ${msg}` });
+    }
+    const lists = payload?.data?.MediaListCollection?.lists || [];
+    const statusMap = {
+      CURRENT: "watching",
+      REPEATING: "watching",
+      COMPLETED: "completed",
+      PLANNING: "planned",
+      PAUSED: "dropped",
+      DROPPED: "dropped"
+    };
+    const seen = new Set();
+    const items = [];
+    for (const list of lists) {
+      for (const entry of list?.entries || []) {
+        const m = entry?.media;
+        if (!m?.id || seen.has(m.id)) continue;
+        seen.add(m.id);
+        const genres = Array.isArray(m.genres) ? [...m.genres] : [];
+        if (m.isAdult && !genres.includes("Hentai")) genres.push("Hentai");
+        items.push({
+          id: `anilist:${m.id}`,
+          source: "anilist",
+          mediaType: "anime",
+          category: "anime",
+          title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+          originalTitle: m.title?.romaji || m.title?.native || "",
+          year: m.seasonYear ? String(m.seasonYear) : "",
+          rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+          userScore: Number(entry.score || 0),
+          poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+          backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+          overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
+          genres: genres.slice(0, 5),
+          watchStatus: statusMap[entry.status] || "watching",
+          currentEpisode: Number(entry.progress || 0),
+          totalEpisodes: Number(m.episodes || 0) || Math.max(Number(entry.progress || 0), 1),
+          updatedAt: new Date().toISOString()
+        });
+      }
+    }
+    res.json({ username, count: items.length, items });
+  } catch (err) {
+    res.status(502).json({ error: err?.message || "تعذر الاتصال بـ AniList." });
   }
 });
 
