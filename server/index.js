@@ -371,7 +371,7 @@ async function searchKitsu(query) {
 }
 
 async function searchMangaDex(query) {
-  const url = `https://api.mangadex.org/manga?title=${encodeURIComponent(query)}&limit=12&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc`;
+  const url = `https://api.mangadex.org/manga?title=${encodeURIComponent(query)}&limit=12&includes[]=cover_art&contentRating[]=safe&order[followedCount]=desc`;
   const data = await getJson(url);
   return (data?.data || []).map((m) => {
     const a = m.attributes || {};
@@ -400,7 +400,7 @@ async function searchMangaDex(query) {
 }
 
 async function mangaDexTrending() {
-  const url = "https://api.mangadex.org/manga?limit=14&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc";
+  const url = "https://api.mangadex.org/manga?limit=14&includes[]=cover_art&contentRating[]=safe&order[followedCount]=desc";
   const data = await getJson(url);
   return (data?.data || []).map((m) => {
     const a = m.attributes || {};
@@ -693,7 +693,7 @@ app.post("/api/recommendations", async (req, res) => {
     const gql = `query (${varDefs}) {
       ${titleRecFields}
       animeG1: Page(page: 1, perPage: 10) {
-        media(type: ANIME, isAdult: false, genre: $g1, sort: SCORE_DESC) {
+        media(type: ANIME, isAdult: false, genre_not_in: ["Ecchi", "Hentai", "Erotica"], genre: $g1, sort: SCORE_DESC) {
           id isAdult title { english romaji }
           coverImage { extraLarge large }
           bannerImage averageScore episodes seasonYear genres
@@ -701,7 +701,7 @@ app.post("/api/recommendations", async (req, res) => {
         }
       }
       mangaG2: Page(page: 1, perPage: 8) {
-        media(type: MANGA, isAdult: false, genre: $g2, sort: SCORE_DESC) {
+        media(type: MANGA, isAdult: false, genre_not_in: ["Ecchi", "Hentai", "Erotica"], genre: $g2, sort: SCORE_DESC) {
           id isAdult title { english romaji }
           coverImage { extraLarge large }
           bannerImage averageScore chapters status startDate { year } genres
