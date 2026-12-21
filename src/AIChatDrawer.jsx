@@ -17,24 +17,7 @@ import {
   X
 } from "lucide-react";
 import { buildSystemMonitorReport, parseLocalAICommand } from "./aiController.js";
-
-const QUICK_COMMANDS_AR = [
-  { id: "rec3", label: "+ أضف أفضل 3 توصيات لمكتبتي", prompt: "أضف أفضل 3 توصيات إلى مكتبتي" },
-  { id: "ep-sev", label: "+1 حلقة لـ Severance", prompt: "زد حلقة لـ Severance" },
-  { id: "ep-fri", label: "+1 حلقة لـ Frieren", prompt: "زد حلقة لـ Frieren" },
-  { id: "add-aot", label: "أضف هجوم العمالقة للمشاهدة", prompt: "أضف هجوم العمالقة إلى قيد المشاهدة" },
-  { id: "autofix", label: "فحص وإصلاح أخطاء المكتبة", prompt: "أصلح أخطاء المكتبة تلقائياً" },
-  { id: "status", label: "تقرير مراقبة النظام الشامل", prompt: "أعطني تقرير مراقبة البرنامج وحالة المكتبة" }
-];
-
-const QUICK_COMMANDS_EN = [
-  { id: "rec3", label: "+ Add top 3 recommendations", prompt: "Add top 3 recommendations to my library" },
-  { id: "ep-sev", label: "+1 Ep to Severance", prompt: "Add 1 episode to Severance" },
-  { id: "ep-fri", label: "+1 Ep to Frieren", prompt: "Add 1 episode to Frieren" },
-  { id: "add-aot", label: "Add Attack on Titan to Watching", prompt: "Add Attack on Titan to watching" },
-  { id: "autofix", label: "Auto-fix library counters", prompt: "Auto-fix library counters and totals" },
-  { id: "status", label: "Full System Monitor Report", prompt: "Give me a full system monitor report" }
-];
+import { buildUserTasteProfile } from "./tasteProfile.js";
 
 export default function AIChatDrawer({
   open,
@@ -42,6 +25,7 @@ export default function AIChatDrawer({
   lang = "ar",
   library = [],
   pool = [],
+  liveRecs = [],
   activeNav = "home",
   searchTerm = "",
   health = {},
@@ -57,13 +41,15 @@ export default function AIChatDrawer({
       role: "assistant",
       text:
         lang === "ar"
-          ? "مرحباً بك في **المساعد الذكي الشامل (AI Control & Monitor)**. لدي صلاحيات كاملة لمراقبة حالة البرنامج وتعديل مكتبتك مباشرة (إضافة أعمال، زيادة الحلقات، إصلاح العدادات، البحث، وتغيير اللغة). اختر أمراً سريعاً أو اكتب ما تريد!"
-          : "Welcome to **AI Control & System Monitor**. I have full permissions to monitor app state and modify your library directly (add titles, increment episodes, auto-fix counters, run searches, and switch languages). Pick a quick command or type anything!",
+          ? "مرحباً بك في **المساعد الذكي الشخصي**. أقرأ مكتبتك وكل ما شاهدته لأقترح عليك ما يناسب ذوقك، وأحلّل تصنيفاتك، وأعدّل الحلقات والمكتبة مباشرة. جرّب أحد الأزرار السريعة أو اسألني أي شيء!"
+          : "Welcome to your **Personalized AI Supervisor**. I analyze your real watch history and library to recommend titles tailored to your taste, inspect your profile, and update episodes directly.",
       actionsCount: 0
     }
   ]);
 
   const listRef = useRef(null);
+
+  const tasteProfile = useMemo(() => buildUserTasteProfile(library), [library]);
 
   const monitor = useMemo(
     () =>
@@ -76,6 +62,34 @@ export default function AIChatDrawer({
       }),
     [library, activeNav, lang, searchTerm, health]
   );
+
+  const quickCommands = useMemo(() => {
+    const watching = library.filter((x) => x.watchStatus === "watching").slice(0, 2);
+    if (isAr) {
+      return [
+        { id: "suggest", label: "🎯 اقترح لي عملاً يشبه ما شاهدته", prompt: "اقترح لي شي أشوفه الليلة بناءً على ذوقي" },
+        { id: "taste", label: "🧠 حلل ذوقي في المشاهدة", prompt: "حلل ذوقي في المشاهدة وأقوى تصنيفاتي" },
+        ...watching.map((w, i) => ({
+          id: `ep-${i}`,
+          label: `+1 ${w.mediaType === "manga" || w.mediaType === "comic" ? "فصل" : "حلقة"} لـ ${w.title}`,
+          prompt: `زد حلقة لـ ${w.title}`
+        })),
+        { id: "rec3", label: "+ أضف أفضل 3 توصيات لذوقي", prompt: "أضف أفضل 3 توصيات إلى مكتبتي" },
+        { id: "autofix", label: "🔧 فحص وإصلاح أخطاء المكتبة", prompt: "أصلح أخطاء المكتبة تلقائياً" }
+      ];
+    }
+    return [
+      { id: "suggest", label: "🎯 Recommend something for my taste", prompt: "What should I watch tonight based on what I watched?" },
+      { id: "taste", label: "🧠 Analyze my watch taste", prompt: "Analyze my taste profile and top genres" },
+      ...watching.map((w, i) => ({
+        id: `ep-${i}`,
+        label: `+1 ${w.mediaType === "manga" || w.mediaType === "comic" ? "Ch" : "Ep"} to ${w.title}`,
+        prompt: `Add 1 episode to ${w.title}`
+      })),
+      { id: "rec3", label: "+ Add top 3 picks to watchlist", prompt: "Add top 3 recommendations to my library" },
+      { id: "autofix", label: "🔧 Auto-fix library counters", prompt: "Auto-fix library counters and totals" }
+    ];
+  }, [library, isAr]);
 
   if (!open) return null;
 
@@ -92,6 +106,7 @@ export default function AIChatDrawer({
     const localPlan = parseLocalAICommand(promptText, {
       library,
       pool,
+      liveRecs,
       lang,
       activeNav,
       searchTerm,
@@ -109,11 +124,21 @@ export default function AIChatDrawer({
           message: promptText,
           lang,
           activeNav,
-          library: library.slice(0, 60).map((x) => ({
+          tasteProfile: {
+            topGenres: tasteProfile.topGenres,
+            topFormats: tasteProfile.topFormats,
+            favoriteTitles: tasteProfile.favoriteTitles.map((f) => ({
+              title: f.title,
+              mediaType: f.mediaType,
+              score: f.score
+            }))
+          },
+          library: library.slice(0, 80).map((x) => ({
             id: x.id,
             title: x.title,
             mediaType: x.mediaType,
             watchStatus: x.watchStatus,
+            genres: x.genres || [],
             currentEpisode: x.currentEpisode || 0,
             totalEpisodes: x.totalEpisodes || x.episodes || 0,
             userScore: x.userScore || 0
@@ -162,8 +187,6 @@ export default function AIChatDrawer({
       }
     }, 40);
   };
-
-  const quickCommands = isAr ? QUICK_COMMANDS_AR : QUICK_COMMANDS_EN;
 
   return (
     <div

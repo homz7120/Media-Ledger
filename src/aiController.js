@@ -1,4 +1,5 @@
 import { EXTENDED_CATALOG, getRecommendations, scoreSearchMatch } from "./recommendationsAndSearch.js";
+import { buildUserTasteProfile } from "./tasteProfile.js";
 
 export function buildSystemMonitorReport({
   library = [],
@@ -244,6 +245,56 @@ export function parseLocalAICommand(message = "", context = {}) {
     };
   }
 
+  // Personalized recommendation request based on what the user actually watched
+  if (/(اقترح|رشح|وش اشوف|وش أشوف|ماذا اشاهد|ماذا أشاهد|recommend|what should i watch|suggest)/i.test(text)) {
+    const profile = buildUserTasteProfile(library);
+    const mergedPool = [...(context.liveRecs || []), ...(context.pool || [])];
+    const recs = getRecommendations({ library, pool: mergedPool, lang, limit: 4 });
+    const seedLabel = profile.favoriteTitles.slice(0, 2).map((x) => x.title).join(" و ");
+    const genresLabel = profile.topGenres.slice(0, 3).join("، ");
+    if (lang === "ar") {
+      return {
+        actions,
+        reply: [
+          `🎯 **توصيات مخصّصة لك بناءً على ما شاهدته${seedLabel ? ` (خاصة ${seedLabel})` : ""}:**`,
+          genresLabel ? `• تصنيفاتك الأقرب: **${genresLabel}**` : "",
+          ...recs.map((r, i) => `${i + 1}. **${r.title}** (${r.matchPercent}% توافق) — ${r.reason || r.genres?.slice(0, 2).join("، ") || ""}`),
+          "",
+          `💡 قل لي *"أضف أفضل 3 توصيات لمكتبتي"* لإضافتها مباشرة لقائمة المشاهدة.`
+        ]
+          .filter(Boolean)
+          .join("\n")
+      };
+    }
+    return {
+      actions,
+      reply: [
+        `🎯 **Personalized picks based on your watch history${seedLabel ? ` (${seedLabel})` : ""}:**`,
+        genresLabel ? `• Your top genres: **${genresLabel}**` : "",
+        ...recs.map((r, i) => `${i + 1}. **${r.title}** (${r.matchPercent}% match) — ${r.reason || ""}`),
+        "",
+        `💡 Say *"Add top 3 recommendations"* to add them straight to your watchlist.`
+      ]
+        .filter(Boolean)
+        .join("\n")
+    };
+  }
+
+  // Taste profile analysis request
+  if (/(حلل.*ذوق|ذوقي|اكثر شي|أكثر شي|تحليل.*مشاهد|my taste|taste profile|analyze my)/i.test(text)) {
+    const profile = buildUserTasteProfile(library);
+    const favs = profile.favoriteTitles.slice(0, 4).map((x) => x.title).join("، ") || (lang === "ar" ? "لا توجد أعمال مكتملة بعد" : "None yet");
+    const genres = profile.topGenres.slice(0, 5).join("، ") || (lang === "ar" ? "متنوع" : "Mixed");
+    const fmts = profile.topFormats.slice(0, 3).join("، ") || "movie, tv, anime";
+    return {
+      actions,
+      reply:
+        lang === "ar"
+          ? `🧠 **تحليل ذوقك الحقيقي من مكتبتك (${profile.totalItems} عمل):**\n- **أقوى تصنيفاتك:** ${genres}\n- **الأنواع المفضلة:** ${fmts}\n- **أبرز ما شاهدته وأحببته:** ${favs}`
+          : `🧠 **Your Real Taste Profile (${profile.totalItems} titles):**\n- **Top genres:** ${genres}\n- **Preferred formats:** ${fmts}\n- **Top watched favorites:** ${favs}`
+    };
+  }
+
   // Default: comprehensive system & library status report
   const monitor = buildSystemMonitorReport({
     library,
@@ -252,7 +303,9 @@ export function parseLocalAICommand(message = "", context = {}) {
     searchTerm: context.searchTerm,
     health: context.health
   });
-  const recs = getRecommendations({ library, pool: context.pool || [], lang, limit: 3 });
+  const mergedPool = [...(context.liveRecs || []), ...(context.pool || [])];
+  const recs = getRecommendations({ library, pool: mergedPool, lang, limit: 3 });
+  const firstWatching = library.find((x) => x.watchStatus === "watching")?.title || "One Piece";
 
   if (lang === "ar") {
     return {
@@ -260,11 +313,11 @@ export function parseLocalAICommand(message = "", context = {}) {
       reply: [
         `📊 **تقرير المراقبة الحية للبرنامج (Health: ${monitor.healthScore}%):**`,
         `- **إجمالي المكتبة:** ${monitor.totalTitles} أعمال (${monitor.watchingCount} قيد المشاهدة · ${monitor.plannedCount} بالانتظار · ${monitor.completedCount} مكتمل)`,
-        `- **إجمالي الحلقات المسجلة:** ${monitor.episodesLogged} حلقة`,
+        `- **إجمالي الحلقات/الفصول المسجلة:** ${monitor.episodesLogged}`,
         `- **تنبيهات الفحص:** ${monitor.anomaliesCount === 0 ? "لا توجد أخطاء في العدادات ✓" : `${monitor.anomaliesCount} ملاحظة قابلة للإصلاح التلقائي`}`,
-        `- **أفضل التوصيات المقترحة لك الآن:** ${recs.map((r) => `${r.title} (${r.matchPercent}%)`).join(" · ")}`,
+        `- **أفضل التوصيات المقترحة لذوقك الآن:** ${recs.map((r) => `${r.title} (${r.matchPercent}%)`).join(" · ")}`,
         "",
-        `💡 *يمكنك أمري مباشرة بالتعديل مثل: "أضف أفضل 3 توصيات لمكتبتي"، "زد حلقة لـ Severance"، "أضف Attack on Titan"، "ابحث عن Batman"، أو "أصلح أخطاء المكتبة".*`
+        `💡 *جرّب: "اقترح لي شي أشوفه الليلة"، "حلل ذوقي"، "زد حلقة لـ ${firstWatching}"، أو "أضف أفضل 3 توصيات لمكتبتي".*`
       ].join("\n")
     };
   }
@@ -274,11 +327,11 @@ export function parseLocalAICommand(message = "", context = {}) {
     reply: [
       `📊 **Live System & Library Monitor (Health: ${monitor.healthScore}%):**`,
       `- **Library:** ${monitor.totalTitles} titles (${monitor.watchingCount} watching · ${monitor.plannedCount} planned · ${monitor.completedCount} completed)`,
-      `- **Episodes logged:** ${monitor.episodesLogged}`,
+      `- **Episodes/Chapters logged:** ${monitor.episodesLogged}`,
       `- **Audit alerts:** ${monitor.anomaliesCount === 0 ? "All counters healthy ✓" : `${monitor.anomaliesCount} anomalies ready for auto-fix`}`,
       `- **Top recommendations for you:** ${recs.map((r) => `${r.title} (${r.matchPercent}%)`).join(" · ")}`,
       "",
-      `💡 *You can ask me to modify anything: "Add top 3 recommendations", "Add 1 episode to Severance", "Add Attack on Titan to watching", "Search for Batman", or "Auto-fix library".*`
+      `💡 *Try: "What should I watch tonight?", "Analyze my taste", "Add 1 episode to ${firstWatching}", or "Add top 3 recommendations".*`
     ].join("\n")
   };
 }

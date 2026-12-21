@@ -621,22 +621,31 @@ function App() {
     setToast(lang === "ar" ? "تمت إعادة إظهار جميع الأعمال المخفية" : "Reset Not Interested list");
   }, [lang]);
 
+  const userTasteProfile = useMemo(
+    () => buildUserTasteProfile(library, notInterestedIds),
+    [library, notInterestedIds]
+  );
+
   useEffect(() => {
     if (!cloudUser) return;
-    const genreCounts = new Map();
-    for (const entry of library) {
-      for (const g of entry.genres || []) {
-        const clean = String(g || "").trim();
-        if (clean) genreCounts.set(clean, (genreCounts.get(clean) || 0) + 1);
-      }
-    }
-    const topGenres = [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g).slice(0, 4);
-    const excludeTitles = library.map((x) => x.title);
+    const excludeTitles = [
+      ...library.map((x) => x.title),
+      ...items.filter((x) => notInterestedIds.includes(x.id)).map((x) => x.title)
+    ];
     let cancelled = false;
     fetch("/api/recommendations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ genres: topGenres, excludeTitles })
+      body: JSON.stringify({
+        lang,
+        genres: userTasteProfile.topGenres.slice(0, 4),
+        formats: userTasteProfile.topFormats.slice(0, 4),
+        watchedTitles: userTasteProfile.favoriteTitles.slice(0, 4).map((f) => ({
+          title: f.title,
+          mediaType: f.mediaType
+        })),
+        excludeTitles
+      })
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -644,7 +653,8 @@ function App() {
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [library, cloudUser]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [library, cloudUser, lang]);
 
   useEffect(() => {
     if (!cloudUser) return;
@@ -860,7 +870,7 @@ function App() {
     return logs;
   }, [executeSearch, lang]);
 
-  // Fixed filteredItems: when searchTerm is active, preserve API-returned items for category and merge with smart search
+  // Re-architected Search: cross-provider deduplication + exact/prefix relevance + user taste tie-breaking
   const filteredItems = useMemo(() => {
     let result = items;
     if (category !== "all") {
@@ -868,29 +878,48 @@ function App() {
     }
     if (searchTerm) {
       const smartMatches = searchMediaItems(result, searchTerm, category);
-      // If result already came from /api/search, keep smartMatches first, then any remaining API results
       const seen = new Set(smartMatches.map((x) => x.id));
       const extras = result.filter((x) => !seen.has(x.id));
-      return [...smartMatches, ...extras];
+      return rankSearchResultsForUser([...smartMatches, ...extras], searchTerm, library, notInterestedIds);
     }
-    return result;
-  }, [items, category, searchTerm]);
+    return rankSearchResultsForUser(result, "", library, notInterestedIds);
+  }, [items, category, searchTerm, library, notInterestedIds]);
 
   const notInterestedSet = useMemo(() => new Set(notInterestedIds), [notInterestedIds]);
 
   const recommendations = useMemo(() => {
+    const filteredLive = liveRecs.filter((item) => {
+      if (recFilter === "all") return true;
+      if (recFilter === "similar") return item.recKind === "similar";
+      if (recFilter === "taste") return item.recKind === "taste" || item.recKind === "similar";
+      if (recFilter === "top") return Number(item.rating || 0) >= 7.8 || item.recKind === "top";
+      return true;
+    });
     const localRecs = getRecommendations({
       library,
-      pool: [...liveRecs, ...items].filter((x) => !notInterestedSet.has(x.id)),
+      pool: [...filteredLive, ...items].filter((x) => !notInterestedSet.has(x.id)),
       filterMode: recFilter,
       lang,
       limit: 12
     });
-    const combined = mergeMedia([...localRecs, ...liveRecs]).filter(
+    const combined = mergeMedia([...filteredLive, ...localRecs]).filter(
       (x) => !notInterestedSet.has(x.id) && !library.some((l) => l.id === x.id || l.title?.toLowerCase() === x.title?.toLowerCase())
     );
     return combined.slice(0, 8);
   }, [library, items, liveRecs, notInterestedSet, recFilter, lang]);
+
+  const worthYourWatchlist = useMemo(
+    () =>
+      rankWorthYourWatchlist({
+        pool: items,
+        liveRecs,
+        library,
+        notInterestedIds,
+        lang,
+        limit: 8
+      }),
+    [items, liveRecs, library, notInterestedIds, lang]
+  );
 
   const dynamicLibraryGenres = useMemo(() => {
     const counts = new Map();
@@ -1314,8 +1343,20 @@ function App() {
             </section>
 
             <section className="content-section discover-section">
-              <SectionTitle eyebrow={t(lang, "worthEyebrow")} title={t(lang, "worthTitle")} subtitle={t(lang, "worthSub")} action={t(lang, "exploreAll")} onAction={() => goTo("discover")} />
-              {loading ? <div className="loading-row"><LoaderCircle size={18} className="spin" /> Loading…</div> : renderCardGrid(items.slice(0, 6), { featured: true })}
+              <SectionTitle
+                eyebrow={t(lang, "worthEyebrow")}
+                title={t(lang, "worthTitle")}
+                subtitle={
+                  userTasteProfile.topGenres.length > 0
+                    ? (lang === "ar"
+                        ? `مرتّبة تلقائياً حسب تصنيفاتك (${userTasteProfile.topGenres.slice(0, 3).join("، ")}) وتستبعد ما شاهدته`
+                        : `Ranked for your taste (${userTasteProfile.topGenres.slice(0, 3).join(", ")}) — excludes watched titles`)
+                    : t(lang, "worthSub")
+                }
+                action={t(lang, "exploreAll")}
+                onAction={() => goTo("discover")}
+              />
+              {loading ? <div className="loading-row"><LoaderCircle size={18} className="spin" /> Loading…</div> : renderCardGrid(worthYourWatchlist, { featured: true, recommendation: true })}
             </section>
 
             <section className="bottom-dashboard-grid">
@@ -1520,6 +1561,7 @@ function App() {
         lang={lang}
         library={library}
         pool={items}
+        liveRecs={liveRecs}
         activeNav={activeNav}
         searchTerm={searchTerm}
         health={health}

@@ -35,10 +35,7 @@ const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim();
 const TMDB_ACCESS_TOKEN = process.env.TMDB_ACCESS_TOKEN?.trim();
 const hasTMDB = Boolean(TMDB_API_KEY || TMDB_ACCESS_TOKEN);
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
-const rawGeminiModel = (process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash").replace(/^models\//, "");
-const GEMINI_MODEL = /^(gemini-1\.|gemini-2\.|gemini-pro)/.test(rawGeminiModel)
-  ? "gemini-3.8-flash"
-  : rawGeminiModel;
+const GEMINI_MODEL = (process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash").replace(/^models\//, "");
 
 const ai = GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -51,8 +48,45 @@ const ai = GEMINI_API_KEY
     })
   : null;
 
+async function callGeminiSmart({ apiKey, systemInstruction, userPrompt }) {
+  const key = String(apiKey || GEMINI_API_KEY || "").trim();
+  if (!key) return null;
+  const models = [GEMINI_MODEL, "gemini-2.5-flash-lite"].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  const endpoints = key.startsWith("AQ.")
+    ? [
+        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`,
+        (m) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${encodeURIComponent(key)}`
+      ]
+    : [
+        (m) => `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`
+      ];
+
+  for (const model of models) {
+    for (const makeUrl of endpoints) {
+      try {
+        const res = await fetch(makeUrl(model), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+            generationConfig: { temperature: 0.35, maxOutputTokens: 900 }
+          })
+        });
+        if (!res.ok) continue;
+        const data = await res.json().catch(() => null);
+        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+        if (text) return text;
+      } catch {
+        // try next endpoint/model
+      }
+    }
+  }
+  return null;
+}
+
 app.disable("x-powered-by");
-app.use(express.json({ limit: "100kb" }));
+app.use(express.json({ limit: "2mb" }));
 
 const stripHtml = (value = "") =>
   String(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -553,74 +587,205 @@ app.get("/api/search", async (req, res) => {
   });
 });
 
-// ---- Live Personalized Recommendations based on user's full watched history ----
+// ---- Re-Architected Personalized Recommendations based on EVERYTHING the user watched ----
 app.post("/api/recommendations", async (req, res) => {
   try {
+    const lang = req.body?.lang === "en" ? "en" : "ar";
+    const isAr = lang === "ar";
     const genres = Array.isArray(req.body?.genres) ? req.body.genres.slice(0, 4).filter(Boolean) : [];
+    const watchedTitles = Array.isArray(req.body?.watchedTitles) ? req.body.watchedTitles.slice(0, 4).filter(Boolean) : [];
+    const formats = Array.isArray(req.body?.formats) ? req.body.formats : [];
     const excludeSet = new Set(
       (Array.isArray(req.body?.excludeTitles) ? req.body.excludeTitles : [])
         .map((t) => String(t || "").toLowerCase().trim())
     );
     const topGenre = genres[0] || "Action";
-    const gql = `query ($genre: String) {
-      anime: Page(page: 1, perPage: 12) {
-        media(type: ANIME, isAdult: false, genre: $genre, sort: SCORE_DESC) {
-          id title { english romaji }
+    const secondGenre = genres[1] || genres[0] || "Adventure";
+
+    // 1. Direct Title-to-Title AniList Community Recommendations for user's top watched titles!
+    const titleRecFields = watchedTitles
+      .map(
+        (_, i) => `
+        seed${i}: Media(search: $t${i}, type: ANIME) {
+          title { english romaji }
+          recommendations(sort: RATING_DESC, perPage: 5) {
+            nodes {
+              mediaRecommendation {
+                id isAdult type
+                title { english romaji }
+                coverImage { extraLarge large }
+                bannerImage averageScore episodes chapters seasonYear startDate { year } genres
+                description(asHtml: false)
+              }
+            }
+          }
+        }`
+      )
+      .join("\n");
+
+    const varDefs = [
+      "$g1: String",
+      "$g2: String",
+      ...watchedTitles.map((_, i) => `$t${i}: String`)
+    ].join(", ");
+
+    const variables = { g1: topGenre, g2: secondGenre };
+    watchedTitles.forEach((wt, i) => {
+      variables[`t${i}`] = String(wt?.title || wt || "").trim();
+    });
+
+    const gql = `query (${varDefs}) {
+      ${titleRecFields}
+      animeG1: Page(page: 1, perPage: 10) {
+        media(type: ANIME, isAdult: false, genre: $g1, sort: SCORE_DESC) {
+          id isAdult title { english romaji }
           coverImage { extraLarge large }
           bannerImage averageScore episodes seasonYear genres
           description(asHtml: false)
         }
       }
-      manga: Page(page: 1, perPage: 8) {
-        media(type: MANGA, isAdult: false, genre: $genre, sort: SCORE_DESC) {
-          id title { english romaji }
+      mangaG2: Page(page: 1, perPage: 8) {
+        media(type: MANGA, isAdult: false, genre: $g2, sort: SCORE_DESC) {
+          id isAdult title { english romaji }
           coverImage { extraLarge large }
           bannerImage averageScore chapters startDate { year } genres
           description(asHtml: false)
         }
       }
     }`;
-    const apiRes = await fetch("https://graphql.anilist.co", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: gql, variables: { genre: topGenre } })
-    });
-    const payload = apiRes.ok ? await apiRes.json().catch(() => null) : null;
-    const animeRows = (payload?.data?.anime?.media || []).map((m) => ({
-      id: `anilist:${m.id}`,
-      source: "anilist",
-      mediaType: "anime",
-      title: m.title?.english || m.title?.romaji || "Unknown",
-      year: m.seasonYear ? String(m.seasonYear) : "",
-      rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-      backdrop: m.bannerImage || "",
-      overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
-      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
-      episodes: Number(m.episodes || 0) || null,
-      matchPercent: Math.min(99, Math.max(82, Math.round((m.averageScore || 80) * 1.05))),
-      reason: `Matched your ${topGenre} taste`
-    }));
-    const mangaRows = (payload?.data?.manga?.media || []).map((m) => ({
-      id: `anilist-manga:${m.id}`,
-      source: "anilist-manga",
-      mediaType: "manga",
-      title: m.title?.english || m.title?.romaji || "Unknown",
-      year: m.startDate?.year ? String(m.startDate.year) : "",
-      rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-      backdrop: m.bannerImage || "",
-      overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
-      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
-      episodes: Number(m.chapters || 0) || null,
-      matchPercent: Math.min(98, Math.max(80, Math.round((m.averageScore || 78) * 1.05))),
-      reason: `Top ${topGenre} manga pick`
-    }));
 
-    const combined = [...animeRows, ...mangaRows].filter(
-      (item) => !excludeSet.has(item.title.toLowerCase().trim())
-    );
-    res.json({ items: combined.slice(0, 16), topGenre });
+    const collected = [];
+    const seenIds = new Set();
+
+    const pushCandidate = (item) => {
+      if (!item?.title) return;
+      const lower = item.title.toLowerCase().trim();
+      if (excludeSet.has(lower) || seenIds.has(lower)) return;
+      if (isLocallyBlockedAdult(item)) return;
+      seenIds.add(lower);
+      collected.push(item);
+    };
+
+    try {
+      const apiRes = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query: gql, variables })
+      });
+      const data = apiRes.ok ? (await apiRes.json().catch(() => null))?.data : null;
+
+      // Priority 1: Direct "Because you watched X" community recommendations
+      watchedTitles.forEach((wt, i) => {
+        const seed = data?.[`seed${i}`];
+        const seedName = seed?.title?.english || seed?.title?.romaji || wt?.title || wt;
+        const nodes = seed?.recommendations?.nodes || [];
+        for (const node of nodes) {
+          const m = node?.mediaRecommendation;
+          if (!m?.id || m.isAdult) continue;
+          const isManga = m.type === "MANGA";
+          pushCandidate({
+            id: isManga ? `anilist-manga:${m.id}` : `anilist:${m.id}`,
+            source: isManga ? "anilist-manga" : "anilist",
+            mediaType: isManga ? "manga" : "anime",
+            title: m.title?.english || m.title?.romaji || "Unknown",
+            year: m.seasonYear ? String(m.seasonYear) : m.startDate?.year ? String(m.startDate.year) : "",
+            rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+            poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+            backdrop: m.bannerImage || "",
+            overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
+            genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+            episodes: Number(isManga ? m.chapters : m.episodes) || null,
+            matchPercent: Math.min(99, Math.max(88, Math.round((m.averageScore || 82) * 1.12))),
+            reason: isAr ? `لأنك شاهدت ${seedName}` : `Because you watched ${seedName}`,
+            recKind: "similar"
+          });
+        }
+      });
+
+      // Priority 2: Genre-matched Anime & Manga
+      for (const m of data?.animeG1?.media || []) {
+        if (m.isAdult) continue;
+        pushCandidate({
+          id: `anilist:${m.id}`,
+          source: "anilist",
+          mediaType: "anime",
+          title: m.title?.english || m.title?.romaji || "Unknown",
+          year: m.seasonYear ? String(m.seasonYear) : "",
+          rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+          poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+          backdrop: m.bannerImage || "",
+          overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
+          genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+          episodes: Number(m.episodes || 0) || null,
+          matchPercent: Math.min(98, Math.max(83, Math.round((m.averageScore || 80) * 1.07))),
+          reason: isAr ? `يطابق شغفك بتصنيف ${topGenre}` : `Matches your ${topGenre} taste`,
+          recKind: "taste"
+        });
+      }
+
+      for (const m of data?.mangaG2?.media || []) {
+        if (m.isAdult) continue;
+        pushCandidate({
+          id: `anilist-manga:${m.id}`,
+          source: "anilist-manga",
+          mediaType: "manga",
+          title: m.title?.english || m.title?.romaji || "Unknown",
+          year: m.startDate?.year ? String(m.startDate.year) : "",
+          rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+          poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+          backdrop: m.bannerImage || "",
+          overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
+          genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+          episodes: Number(m.chapters || 0) || null,
+          matchPercent: Math.min(97, Math.max(82, Math.round((m.averageScore || 79) * 1.06))),
+          reason: isAr ? `مانجا مختارة لذوقك في ${secondGenre}` : `Top ${secondGenre} manga pick`,
+          recKind: "taste"
+        });
+      }
+    } catch {
+      // continue to TV/Movie providers
+    }
+
+    // Priority 3: Live TV & Movie picks matching user's genres
+    try {
+      const tvList = await tvmazePopular().catch(() => []);
+      const genreSet = new Set(genres.map((g) => g.toLowerCase()));
+      const matchedTv = tvList
+        .filter((s) => !genreSet.size || (s.genres || []).some((g) => genreSet.has(String(g).toLowerCase())))
+        .slice(0, 6);
+      for (const s of matchedTv) {
+        pushCandidate({
+          ...s,
+          matchPercent: Math.min(96, Math.max(81, Math.round((Number(s.rating || 7.5) * 10) + 10))),
+          reason: isAr ? `مسلسل مقترح لذوقك (${(s.genres || []).slice(0, 2).join("، ") || topGenre})` : `Series matched to your taste`,
+          recKind: "taste"
+        });
+      }
+    } catch {
+      // ignore
+    }
+
+    // Also include TMDB trending movies if TMDB is configured or fallback to catalog movies matching genres
+    const movieCandidates = EXTENDED_CATALOG.filter((x) => x.mediaType === "movie");
+    for (const mv of movieCandidates) {
+      const overlap = (mv.genres || []).filter((g) => genres.some((ug) => ug.toLowerCase() === g.toLowerCase()));
+      if (overlap.length > 0 || formats.includes("movie")) {
+        pushCandidate({
+          ...mv,
+          matchPercent: Math.min(97, 82 + overlap.length * 6),
+          reason: overlap.length
+            ? (isAr ? `فيلم يطابق ذوقك في ${overlap[0]}` : `Film matching your ${overlap[0]} taste`)
+            : (isAr ? "فيلم مميز مقترح لك" : "Acclaimed film pick"),
+          recKind: "top"
+        });
+      }
+    }
+
+    res.json({
+      items: collected.slice(0, 24),
+      topGenres: genres.slice(0, 4),
+      basedOn: watchedTitles.map((w) => w?.title || w)
+    });
   } catch (err) {
     res.json({ items: [], error: err?.message });
   }
@@ -1069,43 +1234,56 @@ app.post("/api/assistant", async (req, res) => {
 });
 
 app.post("/api/ai-chat", async (req, res) => {
-  const message = assistantText(req.body?.message, 800);
+  const message = assistantText(req.body?.message, 1200);
   const lang = req.body?.lang === "en" ? "en" : "ar";
   const activeNav = assistantText(req.body?.activeNav || "home", 30);
   const library = sanitiseMediaList(req.body?.library);
-  const localPlan = parseLocalAICommand(message, { library, lang, activeNav });
+  const tasteProfile = req.body?.tasteProfile && typeof req.body.tasteProfile === "object" ? req.body.tasteProfile : null;
+  const userGeminiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
+  const localPlan = parseLocalAICommand(message, { library, lang, activeNav, tasteProfile });
 
-  if (!ai || localPlan.actions.length > 0) {
+  if (localPlan.actions.length > 0) {
     return res.json({
-      mode: ai ? "hybrid" : "local",
+      mode: "hybrid",
       actions: localPlan.actions,
       reply: localPlan.reply
     });
   }
 
-  try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: `User language: ${lang}\nActive view: ${activeNav}\nUser library: ${JSON.stringify(library)}\nUser message: ${message}\nBaseline monitor info: ${localPlan.reply}`,
-      config: {
-        systemInstruction:
-          "You are Media Ledger AI Supervisor with full monitoring and modification capabilities. Answer concisely in the user's language (Arabic or English).",
-        temperature: 0.3,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-      }
-    });
+  const systemInstruction =
+    lang === "ar"
+      ? "أنت المساعد الذكي الشخصي لتطبيق Media Ledger (أفلام، مسلسلات، أنمي، مانجا، كوميكس). لديك اطلاع كامل على كل ما شاهده المستخدم وتصنيفاته المفضلة والأعمال التي يتابعها الآن. أجب بالعربية بشكل دقيق ومختصر ومخصص تماماً لذوقه، ولا تقترح أعمالاً موجودة أصلاً في مكتبته إلا إذا طلب إكمالها."
+      : "You are Media Ledger's personalized AI Supervisor (Movies, TV, Anime, Manga, Comics). You have full knowledge of everything the user watched, their top genres, and currently watching titles. Answer concisely in English tailored to their real taste, and never recommend titles already in their library unless asked.";
+
+  const userPrompt = [
+    `Active tab: ${activeNav}`,
+    tasteProfile ? `User Taste Profile: ${JSON.stringify(tasteProfile)}` : "",
+    `User Library (${library.length} items): ${JSON.stringify(library.slice(0, 80))}`,
+    `User message: ${message}`,
+    `Local analysis fallback: ${localPlan.reply}`
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const geminiText = await callGeminiSmart({
+    apiKey: userGeminiKey || GEMINI_API_KEY,
+    systemInstruction,
+    userPrompt
+  });
+
+  if (geminiText) {
     return res.json({
       mode: "gemini",
       actions: localPlan.actions,
-      reply: (response.text || "").trim() || localPlan.reply
-    });
-  } catch {
-    return res.json({
-      mode: "local",
-      actions: localPlan.actions,
-      reply: localPlan.reply
+      reply: geminiText
     });
   }
+
+  return res.json({
+    mode: "local",
+    actions: localPlan.actions,
+    reply: localPlan.reply
+  });
 });
 
 // ---- Cloud Save Auth & Per-Account Ledger ----
