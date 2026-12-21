@@ -220,3 +220,17 @@ export function buildMediaStremioDiff(stremioItems, library, ignored = loadStrem
 
   return { updates, newItems, unchangedCount };
 }
+
+export const STREMIO_SEEN_FP_STORAGE = "media_stremio_seen_fp_v1";
+
+export function computeStremioDiffFingerprint(diff) {
+  if (!diff) return "";
+  const u = (diff.updates || [])
+    .map((x) => `u:${x.libraryId}:${x.proposedWatched}`)
+    .sort();
+  const n = (diff.newItems || [])
+    .map((x) => `n:${x.stremioId}:${x.watchedCount}`)
+    .sort();
+  return [...u, ...n].join("|");
+}
+

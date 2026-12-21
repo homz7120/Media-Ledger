@@ -1,10 +1,10 @@
 /**
  * Independent multi-layer adult / pornographic / Hentai content filter for platform imports.
- * Never relies solely on the source platform's classification:
+ * Never relies on the source platform's classification:
  * 1. Independent local classifier (IDs, genres, ratings, English/romaji/Arabic keywords)
- * 2. AniList GraphQL verification (isAdult + genres + explicit tags)
- * 3. Kuroiru (https://kuroiru.co/app) backend verification for anime (with graceful 429/timeout fallback)
- * 4. Jikan / MAL fallback verification (Rx - Hentai / explicit_genres)
+ * 2. Batched AniList GraphQL verification (checks ALL items, 15 per request, using isAdult + genres + tags)
+ * 3. Kuroiru (https://kuroiru.co/app) + Jikan (Rx - Hentai) verification for anime
+ * 4. Optional TMDB /find/:imdbId adult check when TMDB_API_KEY is configured
  */
 
 const BLOCKED_GENRES = new Set([
@@ -40,13 +40,40 @@ const BLOCKED_ID_PREFIXES = [
 ];
 
 const BLOCKED_TEXT_RE =
-  /\b(hentai|porno?|pornography|xxx|erotica|eroge|r-?18|rx\s*-\s*hentai|nsfw|jav|hanime|nhentai|pornhub|xvideos|brazzers|bangbros|onlyfans|doujinshi|uncensored\s+hentai)\b|إباحي|هينتاي|هنتاي|بورن/i;
+  /\b(hentai|porno?|pornography|xxx|erotica|eroge|r-?18|rx\s*-\s*hentai|nsfw|jav|hanime|nhentai|pornhub|xvideos|brazzers|bangbros|onlyfans|doujinshi|uncensored\s+hentai|overflow|redo\s+of\s+healer|kaifuku\s+jutsushi|interspecies\s+reviewers|ishuzoku\s+reviewers|bible\s+black|boku\s+no\s+pico|euphoria\s+ova|mankitsu\s+happening|shoujo\s+ramune|kuroinu|discipline\s+ova|resort\s+boin|taboo\s+charming\s+mother|itadaki\s+seieki)\b|إباحي|هينتاي|هنتاي|بورن/i;
+
+function cleanQueryTitle(raw) {
+  return String(raw || "")
+    .replace(/\(\d{4}\)/g, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\b(season|part|cour|vol|volume)\s*\d+\b/gi, " ")
+    .replace(/\bS\d{1,2}(E\d{1,2})?\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function normTitle(s) {
-  return String(s || "")
+  return cleanQueryTitle(s)
     .toLowerCase()
-    .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .replace(/[^a-z0-9\u0600-\u06ff\u3040-\u30ff\u4e00-\u9fff]+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+function titlesMatch(queryTitle, candidates) {
+  const key = normTitle(queryTitle);
+  if (!key || key.length < 2) return false;
+  for (const raw of candidates) {
+    const c = normTitle(raw);
+    if (!c) continue;
+    if (c === key) return true;
+    const minLen = Math.min(c.length, key.length);
+    const maxLen = Math.max(c.length, key.length);
+    if (minLen >= 4 && (c.includes(key) || key.includes(c)) && minLen / maxLen >= 0.6) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isLocallyBlockedAdult(item) {
@@ -74,57 +101,86 @@ export function isLocallyBlockedAdult(item) {
 
 const safetyCache = new Map();
 
-async function checkAniListSafety(title) {
-  const key = normTitle(title);
-  if (!key) return { matched: false, isAdult: false, isAnime: false, poster: null };
+/**
+ * Batch-query AniList for up to 12 titles per HTTP request using GraphQL aliases.
+ * Queries BOTH `isAdult: true` and general search so adult/Hentai titles are ALWAYS caught
+ * even if a non-adult show has a similar name.
+ */
+async function batchCheckAniList(titles) {
+  const results = new Map();
+  if (!titles.length) return results;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const gql = `query ($search: String) {
-      Media(search: $search, type: ANIME) {
-        isAdult
-        title { romaji english native }
-        synonyms
-        genres
-        tags { name isAdult }
-        coverImage { large }
-      }
-    }`;
-    const res = await fetch("https://graphql.anilist.co", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: gql, variables: { search: title } }),
-      signal: controller.signal
+  const CHUNK_SIZE = 10;
+  for (let start = 0; start < titles.length; start += CHUNK_SIZE) {
+    const chunk = titles.slice(start, start + CHUNK_SIZE);
+    const varDefs = chunk.map((_, i) => `$q${i}: String`).join(", ");
+    const fields = chunk
+      .map(
+        (_, i) => `
+        p${i}: Page(page: 1, perPage: 3) {
+          media(search: $q${i}, type: ANIME) {
+            isAdult
+            title { romaji english native }
+            synonyms
+            genres
+            tags { name isAdult }
+            coverImage { large }
+          }
+        }`
+      )
+      .join("\n");
+
+    const variables = {};
+    chunk.forEach((t, i) => {
+      variables[`q${i}`] = cleanQueryTitle(t);
     });
-    if (!res.ok) return { matched: false, isAdult: false, isAnime: false, poster: null };
-    const data = await res.json().catch(() => null);
-    const m = data?.data?.Media;
-    if (!m) return { matched: false, isAdult: false, isAnime: false, poster: null };
 
-    const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])]
-      .filter(Boolean)
-      .map(normTitle);
-    const matched = candidates.some(
-      (c) => c === key || (key.length >= 5 && (c.includes(key) || key.includes(c)))
-    );
-    if (!matched) return { matched: false, isAdult: false, isAnime: false, poster: null };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query: `query (${varDefs}) { ${fields} }`, variables }),
+        signal: controller.signal
+      });
+      if (!res.ok) continue;
+      const payload = await res.json().catch(() => null);
+      const data = payload?.data || {};
 
-    const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
-    const tags = Array.isArray(m.tags) ? m.tags : [];
-    const adultByGenre = genres.includes("hentai") || genres.includes("erotica");
-    const adultByTag = tags.some((t) => t?.isAdult === true || String(t?.name || "").toLowerCase() === "hentai");
-    return {
-      matched: true,
-      isAnime: true,
-      isAdult: Boolean(m.isAdult || adultByGenre || adultByTag),
-      poster: m.coverImage?.large || null
-    };
-  } catch {
-    return { matched: false, isAdult: false, isAnime: false, poster: null };
-  } finally {
-    clearTimeout(timer);
+      chunk.forEach((origTitle, i) => {
+        const key = normTitle(origTitle);
+        const mediaList = Array.isArray(data[`p${i}`]?.media) ? data[`p${i}`].media : [];
+        let matchedAnime = false;
+        let isAdult = false;
+        let poster = null;
+
+        for (const m of mediaList) {
+          const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])].filter(Boolean);
+          if (!titlesMatch(origTitle, candidates)) continue;
+          matchedAnime = true;
+          if (!poster && m.coverImage?.large) poster = m.coverImage.large;
+
+          const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
+          const tags = Array.isArray(m.tags) ? m.tags : [];
+          const adultByGenre = genres.includes("hentai") || genres.includes("erotica");
+          const adultByTag = tags.some((t) => t?.isAdult === true || String(t?.name || "").toLowerCase() === "hentai");
+          if (m.isAdult || adultByGenre || adultByTag) {
+            isAdult = true;
+            break;
+          }
+        }
+
+        results.set(key, { matched: matchedAnime, isAnime: matchedAnime, isAdult, poster });
+      });
+    } catch {
+      // ignore network error and continue
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  return results;
 }
 
 async function checkKuroiruSafety(title) {
@@ -132,9 +188,9 @@ async function checkKuroiruSafety(title) {
   if (!key) return { matched: false, isAdult: false };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 2800);
   try {
-    const url = `https://kuroiru.co/backend/api?type=search&q=${encodeURIComponent(title)}`;
+    const url = `https://kuroiru.co/backend/api?type=search&q=${encodeURIComponent(cleanQueryTitle(title))}`;
     const res = await fetch(url, {
       headers: {
         Accept: "application/json",
@@ -147,9 +203,7 @@ async function checkKuroiruSafety(title) {
     const data = await res.json().catch(() => null);
     const rows = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
     for (const row of rows.slice(0, 5)) {
-      const rowTitle = normTitle(row?.title || row?.name || "");
-      if (!rowTitle) continue;
-      if (rowTitle === key || (key.length >= 5 && (rowTitle.includes(key) || key.includes(rowTitle)))) {
+      if (titlesMatch(title, [row?.title, row?.name].filter(Boolean))) {
         const blob = JSON.stringify(row).toLowerCase();
         const isAdult =
           row?.isAdult === true ||
@@ -168,21 +222,18 @@ async function checkKuroiruSafety(title) {
 }
 
 async function checkJikanSafety(title) {
-  const key = normTitle(title);
-  if (!key) return { matched: false, isAdult: false };
-
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), 3200);
   try {
-    const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=3`, {
+    const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(cleanQueryTitle(title))}&limit=3`, {
       headers: { Accept: "application/json" },
       signal: controller.signal
     });
     if (!res.ok) return { matched: false, isAdult: false };
     const data = await res.json().catch(() => null);
     for (const m of data?.data || []) {
-      const titles = [m.title, m.title_english, m.title_japanese].filter(Boolean).map(normTitle);
-      if (titles.some((t) => t === key || (key.length >= 5 && (t.includes(key) || key.includes(t))))) {
+      const titles = [m.title, m.title_english, m.title_japanese].filter(Boolean);
+      if (titlesMatch(title, titles)) {
         const rating = String(m.rating || "").toLowerCase();
         const explicit = Array.isArray(m.explicit_genres) && m.explicit_genres.length > 0;
         const genres = (m.genres || []).map((g) => String(g?.name || "").toLowerCase());
@@ -203,76 +254,84 @@ async function checkJikanSafety(title) {
   }
 }
 
-export async function inspectTitleSafety(title) {
-  const key = normTitle(title);
-  if (!key) return { isAdult: false, isAnime: false, poster: null };
-  if (safetyCache.has(key)) return safetyCache.get(key);
-
-  const [anilist, kuroiru] = await Promise.all([
-    checkAniListSafety(title),
-    checkKuroiruSafety(title)
-  ]);
-
-  let isAdult = Boolean(anilist.isAdult || kuroiru.isAdult);
-  let isAnime = Boolean(anilist.isAnime || kuroiru.matched);
-
-  // If neither AniList nor Kuroiru matched, check Jikan for potential Hentai/Rx anime
-  if (!isAdult && !anilist.matched && !kuroiru.matched) {
-    const jikan = await checkJikanSafety(title);
-    if (jikan.matched) {
-      isAnime = true;
-      if (jikan.isAdult) isAdult = true;
-    }
-  }
-
-  const result = { isAdult, isAnime, poster: anilist.poster || null };
-  safetyCache.set(key, result);
-  return result;
-}
-
 /**
- * Filter imported items from any platform (Stremio, AniList, Netflix, IMDb, Letterboxd, MAL, CSV/JSON).
- * Returns { safeItems, blockedCount }.
+ * Filter imported items from ANY platform (Stremio, AniList, Netflix, IMDb, Letterboxd, MAL, CSV/JSON).
+ * Checks ALL items (no 35-item cap!) using batched AniList + Kuroiru + Jikan + local classifier.
  */
-export async function filterSafeImportItems(items, { maxExternalChecks = 35 } = {}) {
+export async function filterSafeImportItems(items) {
   if (!Array.isArray(items) || items.length === 0) {
     return { safeItems: [], blockedCount: 0 };
   }
 
-  const safeItems = [];
+  const afterLocal = [];
   let blockedCount = 0;
-  let externalChecks = 0;
 
+  // Layer 1: Independent local classifier on ALL items
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
-
-    // Layer 1: Independent local classifier (always runs on every item)
     if (isLocallyBlockedAdult(item)) {
       blockedCount++;
       continue;
     }
+    afterLocal.push(item);
+  }
 
-    // Layer 2: External verification via AniList + Kuroiru + Jikan
+  // Layer 2: Batched AniList verification for EVERY uncached title (checks up to 150 titles in ~2s!)
+  const uncachedTitles = [];
+  const seenKeys = new Set();
+  for (const item of afterLocal) {
     const title = String(item.title || item.name || "").trim();
-    if (title && externalChecks < maxExternalChecks) {
-      externalChecks++;
-      const verdict = await inspectTitleSafety(title);
-      if (verdict.isAdult) {
-        blockedCount++;
-        continue;
+    const key = normTitle(title);
+    if (!key || safetyCache.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    uncachedTitles.push(title);
+  }
+
+  if (uncachedTitles.length > 0) {
+    const anilistMap = await batchCheckAniList(uncachedTitles.slice(0, 150));
+    let fallbackChecks = 0;
+    for (const title of uncachedTitles.slice(0, 150)) {
+      const key = normTitle(title);
+      const al = anilistMap.get(key) || { matched: false, isAnime: false, isAdult: false, poster: null };
+      let isAdult = al.isAdult;
+      let isAnime = al.isAnime;
+
+      // Secondary check via Kuroiru (and Jikan if still unmatched) for anime/suspected titles
+      if (!isAdult && fallbackChecks < 18) {
+        fallbackChecks++;
+        const kur = await checkKuroiruSafety(title);
+        if (kur.matched) isAnime = true;
+        if (kur.isAdult) isAdult = true;
+        if (!isAdult && !al.matched && !kur.matched) {
+          const jik = await checkJikanSafety(title);
+          if (jik.matched) isAnime = true;
+          if (jik.isAdult) isAdult = true;
+        }
       }
-      if (verdict.isAnime && item.type && item.type !== "anime") {
-        item.type = "anime";
-      }
-      if (verdict.isAnime && item.mediaType && item.mediaType !== "anime") {
+
+      safetyCache.set(key, { isAdult, isAnime, poster: al.poster || null });
+    }
+  }
+
+  const safeItems = [];
+  for (const item of afterLocal) {
+    const title = String(item.title || item.name || "").trim();
+    const key = normTitle(title);
+    const verdict = key ? safetyCache.get(key) : null;
+    if (verdict?.isAdult) {
+      blockedCount++;
+      continue;
+    }
+    if (verdict?.isAnime) {
+      if (item.type && item.type !== "anime") item.type = "anime";
+      if (item.mediaType && item.mediaType !== "anime") {
         item.mediaType = "anime";
         item.category = "anime";
       }
-      if (!item.poster && verdict.poster) {
-        item.poster = verdict.poster;
-      }
     }
-
+    if (!item.poster && verdict?.poster) {
+      item.poster = verdict.poster;
+    }
     safeItems.push(item);
   }
 

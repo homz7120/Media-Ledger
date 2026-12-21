@@ -16,7 +16,13 @@ import PublicAuthGate from "./PublicAuthGate.jsx";
 import PlatformImportModal from "./PlatformImportModal.jsx";
 import OnboardingTour from "./OnboardingTour.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
-import { buildMediaStremioDiff, fetchStremioWatched, STREMIO_AUTH_KEY_STORAGE } from "./stremioSync.js";
+import {
+  buildMediaStremioDiff,
+  computeStremioDiffFingerprint,
+  fetchStremioWatched,
+  STREMIO_AUTH_KEY_STORAGE,
+  STREMIO_SEEN_FP_STORAGE
+} from "./stremioSync.js";
 import { t } from "./i18n.js";
 import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recommendationsAndSearch.js";
 
@@ -347,7 +353,7 @@ function App() {
   }), [cloudUser, cloudSupabase, cloudError, lang]);
 
   useEffect(() => {
-    if (!cloudUser) return;
+    if (!cloudUser || !cloudHydrated) return;
     const key = localStorage.getItem(STREMIO_AUTH_KEY_STORAGE);
     if (!key) return;
     let cancelled = false;
@@ -356,14 +362,17 @@ function App() {
         if (cancelled) return;
         const computed = buildMediaStremioDiff(stremioItems, library);
         setStremioDiff(computed);
-        if (computed.updates.length > 0 || computed.newItems.length > 0) {
+        const fp = computeStremioDiffFingerprint(computed);
+        const lastSeenFp = localStorage.getItem(STREMIO_SEEN_FP_STORAGE) || "";
+        // لا يفتح تلقائياً إلا إذا تغيّر أو تحدّث أحد الأعمال منذ آخر مرة
+        if (fp && fp !== lastSeenFp && (computed.updates.length > 0 || computed.newItems.length > 0)) {
           setStremioOpen(true);
         }
       })
       .catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloudUser]);
+  }, [cloudUser, cloudHydrated]);
 
   const handleApplyStremio = useCallback((updates, newItems) => {
     const now = new Date().toISOString();
@@ -371,25 +380,27 @@ function App() {
       const next = prev.map((entry) => {
         const u = updates.find((x) => x.libraryId === entry.id);
         if (!u) return entry;
+        const nextEp = Number(u.proposedWatched ?? u.proposedEpisode ?? entry.currentEpisode ?? 0);
         return {
           ...entry,
-          currentEpisode: u.proposedEpisode,
-          totalEpisodes: Math.max(Number(entry.totalEpisodes || 0), u.proposedEpisode),
-          watchStatus: u.proposedStatus,
+          currentEpisode: nextEp,
+          totalEpisodes: Math.max(Number(entry.totalEpisodes || 0), nextEp),
+          watchStatus: u.proposedStatus || entry.watchStatus,
           updatedAt: now
         };
       });
       for (const n of newItems) {
         if (next.some((x) => x.id === n.stremioId)) continue;
+        const watchedEp = Number(n.watchedCount ?? n.currentEpisode ?? 1);
         next.unshift({
           id: n.stremioId,
           title: n.title,
           mediaType: n.category,
           category: n.category,
           poster: n.poster || "",
-          watchStatus: n.watchStatus,
-          currentEpisode: n.currentEpisode,
-          totalEpisodes: n.totalEpisodes,
+          watchStatus: n.proposedStatus || n.watchStatus || (n.category === "movie" ? "completed" : "watching"),
+          currentEpisode: watchedEp,
+          totalEpisodes: Math.max(Number(n.totalEpisodes || 0), watchedEp),
           userScore: 0,
           updatedAt: now
         });
@@ -398,11 +409,17 @@ function App() {
     });
     const total = updates.length + newItems.length;
     setToast(lang === "ar" ? `تم تطبيق ${total} تحديث من Stremio` : `Applied ${total} Stremio updates`);
-    setStremioDiff((prev) => (prev ? {
-      ...prev,
-      updates: prev.updates.filter((u) => !updates.some((x) => x.libraryId === u.libraryId)),
-      newItems: prev.newItems.filter((n) => !newItems.some((x) => x.stremioId === n.stremioId))
-    } : prev));
+    setStremioDiff((prev) => {
+      if (!prev) return prev;
+      const nextDiff = {
+        ...prev,
+        updates: prev.updates.filter((u) => !updates.some((x) => x.libraryId === u.libraryId)),
+        newItems: prev.newItems.filter((n) => !newItems.some((x) => x.stremioId === n.stremioId))
+      };
+      const fp = computeStremioDiffFingerprint(nextDiff);
+      localStorage.setItem(STREMIO_SEEN_FP_STORAGE, fp);
+      return nextDiff;
+    });
   }, [lang]);
 
   const handleImportPlatformItems = useCallback((importedItems, platformName) => {
@@ -1245,7 +1262,12 @@ function App() {
           initialDiff={stremioDiff}
           onDiffUpdated={setStremioDiff}
           onApply={handleApplyStremio}
-          onClose={() => setStremioOpen(false)}
+          onClose={() => {
+            if (stremioDiff) {
+              localStorage.setItem(STREMIO_SEEN_FP_STORAGE, computeStremioDiffFingerprint(stremioDiff));
+            }
+            setStremioOpen(false);
+          }}
         />
       )}
       {toast && <div className="toast-message"><Check size={16} />{toast}<button type="button" onClick={() => setToast("")} aria-label="Dismiss message"><X size={14} /></button></div>}
