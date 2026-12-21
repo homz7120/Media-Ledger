@@ -456,26 +456,34 @@ function App() {
         const u = updates.find((x) => x.libraryId === entry.id);
         if (!u) return entry;
         const nextEp = Number(u.proposedWatched ?? u.proposedEpisode ?? entry.currentEpisode ?? 0);
+        const nextTotal = Math.max(Number(entry.totalEpisodes || 0), Number(u.totalEpisodes || 0), nextEp);
         return {
           ...entry,
           currentEpisode: nextEp,
-          totalEpisodes: Math.max(Number(entry.totalEpisodes || 0), nextEp),
-          watchStatus: u.proposedStatus || entry.watchStatus,
+          totalEpisodes: nextTotal,
+          genres: Array.isArray(entry.genres) && entry.genres.length ? entry.genres : (u.genres || []),
+          watchStatus: u.proposedStatus || (nextTotal > 0 && nextEp >= nextTotal ? "completed" : entry.watchStatus),
           updatedAt: now
         };
       });
       for (const n of newItems) {
         if (next.some((x) => x.id === n.stremioId)) continue;
         const watchedEp = Number(n.watchedCount ?? n.currentEpisode ?? 1);
+        const totalEp = Math.max(Number(n.totalEpisodes || 0), watchedEp);
+        const autoStatus =
+          n.category === "movie" || (Number(n.totalEpisodes) > 0 && watchedEp >= Number(n.totalEpisodes))
+            ? "completed"
+            : "watching";
         next.unshift({
           id: n.stremioId,
           title: n.title,
           mediaType: n.category,
           category: n.category,
+          genres: Array.isArray(n.genres) ? n.genres : [],
           poster: n.poster || "",
-          watchStatus: n.proposedStatus || n.watchStatus || (n.category === "movie" ? "completed" : "watching"),
+          watchStatus: n.proposedStatus || n.watchStatus || autoStatus,
           currentEpisode: watchedEp,
-          totalEpisodes: Math.max(Number(n.totalEpisodes || 0), watchedEp),
+          totalEpisodes: totalEp,
           userScore: 0,
           updatedAt: now
         });

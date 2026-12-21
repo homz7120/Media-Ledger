@@ -178,24 +178,28 @@ export function buildMediaStremioDiff(stremioItems, library, ignored = loadStrem
     const match = findMatchingLibraryItem(st, library);
 
     if (match) {
+      const category = match.category || mapStremioCategory(st.type);
+      const isMovie = category === "movie";
       const currentWatched = Math.max(0, Number(match.currentEpisode) || 0);
-      const total = Math.max(0, Number(match.totalEpisodes) || (match.category === "movie" ? 1 : 0));
+      const total = Math.max(0, Number(match.totalEpisodes) || Number(st.totalEpisodes) || (isMovie ? 1 : 0));
       const proposedWatched = total > 0 ? Math.min(total, st.watchedCount) : st.watchedCount;
       const ignoredUpTo = Number(ignored.updatesById[String(match.id)] || 0);
+      const proposedStatus =
+        isMovie || (total > 0 && proposedWatched >= total) ? "completed" : "watching";
+      const statusNeedsFix = total > 0 && proposedWatched >= total && match.watchStatus !== "completed";
 
-      if (proposedWatched > currentWatched && proposedWatched > ignoredUpTo) {
-        const proposedStatus =
-          (total > 0 && proposedWatched >= total) || match.category === "movie" ? "completed" : "watching";
+      if ((proposedWatched > currentWatched && proposedWatched > ignoredUpTo) || statusNeedsFix) {
         updates.push({
           libraryId: match.id,
           title: match.title,
           poster: match.poster || st.poster || null,
-          category: match.category || mapStremioCategory(st.type),
+          category,
+          genres: Array.isArray(match.genres) && match.genres.length ? match.genres : (st.genres || []),
           stremioId: st.id,
           stremioName: st.name,
           currentWatched,
-          proposedWatched,
-          delta: proposedWatched - currentWatched,
+          proposedWatched: Math.max(currentWatched, proposedWatched),
+          delta: Math.max(0, proposedWatched - currentWatched),
           totalEpisodes: total,
           proposedStatus
         });
@@ -205,14 +209,18 @@ export function buildMediaStremioDiff(stremioItems, library, ignored = loadStrem
     } else if (!ignoredNew.has(String(st.id))) {
       const category = mapStremioCategory(st.type);
       const isMovie = category === "movie";
+      const totalEpisodes = isMovie ? 1 : Math.max(0, Number(st.totalEpisodes) || 0);
+      const proposedStatus =
+        isMovie || (totalEpisodes > 0 && st.watchedCount >= totalEpisodes) ? "completed" : "watching";
       newItems.push({
         stremioId: st.id,
         title: st.name,
         poster: st.poster || null,
         category,
+        genres: Array.isArray(st.genres) ? st.genres : [],
         watchedCount: st.watchedCount,
-        totalEpisodes: isMovie ? 1 : 0,
-        proposedStatus: isMovie ? "completed" : "watching",
+        totalEpisodes,
+        proposedStatus,
         lastWatched: st.lastWatched || null
       });
     }

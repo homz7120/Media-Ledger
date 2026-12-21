@@ -141,6 +141,8 @@ async function batchCheckAniList(titles) {
         p${i}: Page(page: 1, perPage: 3) {
           media(search: $q${i}, type: ANIME) {
             isAdult
+            episodes
+            status
             title { romaji english native }
             synonyms
             genres
@@ -189,12 +191,18 @@ async function batchCheckAniList(titles) {
       let matchedAnime = false;
       let isAdult = false;
       let poster = null;
+      let totalEpisodes = 0;
+      let airingStatus = null;
+      let matchedGenres = [];
 
       for (const m of mediaList) {
         const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])].filter(Boolean);
         if (!titlesMatch(origTitle, candidates)) continue;
         matchedAnime = true;
         if (!poster && m.coverImage?.large) poster = m.coverImage.large;
+        if (!totalEpisodes && Number(m.episodes) > 0) totalEpisodes = Number(m.episodes);
+        if (!airingStatus && m.status) airingStatus = m.status;
+        if (!matchedGenres.length && Array.isArray(m.genres)) matchedGenres = m.genres.slice(0, 4);
 
         const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g).toLowerCase()) : [];
         const tags = Array.isArray(m.tags) ? m.tags : [];
@@ -213,7 +221,15 @@ async function batchCheckAniList(titles) {
         }
       }
 
-      results.set(key, { matched: matchedAnime, isAnime: matchedAnime, isAdult, poster });
+      results.set(key, {
+        matched: matchedAnime,
+        isAnime: matchedAnime,
+        isAdult,
+        poster,
+        totalEpisodes,
+        airingStatus,
+        genres: matchedGenres
+      });
     });
 
     if (start + CHUNK_SIZE < titles.length) {
@@ -352,7 +368,14 @@ export async function filterSafeImportItems(items) {
         }
       }
 
-      safetyCache.set(key, { isAdult, isAnime, poster: al.poster || null });
+      safetyCache.set(key, {
+        isAdult,
+        isAnime,
+        poster: al.poster || null,
+        totalEpisodes: Number(al.totalEpisodes || 0),
+        airingStatus: al.airingStatus || null,
+        genres: Array.isArray(al.genres) ? al.genres : []
+      });
     }
   }
 
@@ -374,6 +397,15 @@ export async function filterSafeImportItems(items) {
     }
     if (!item.poster && verdict?.poster) {
       item.poster = verdict.poster;
+    }
+    if (verdict?.totalEpisodes > 0 && !Number(item.totalEpisodes)) {
+      item.totalEpisodes = verdict.totalEpisodes;
+    }
+    if (verdict?.airingStatus && !item.airingStatus) {
+      item.airingStatus = verdict.airingStatus;
+    }
+    if (Array.isArray(verdict?.genres) && verdict.genres.length > 0 && (!Array.isArray(item.genres) || !item.genres.length)) {
+      item.genres = verdict.genres;
     }
     safeItems.push(item);
   }
