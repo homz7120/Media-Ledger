@@ -32,4 +32,4 @@ npm run build
 2. Keep `PublicAuthGate` and `401` checks on `/api/ledger` so user libraries never mix.
 3. Keep the independent adult/Hentai filter on all platform imports (`/api/stremio/library`, `/api/import/anilist`, `/api/import/filter`).
 4. Preserve both Arabic (RTL) and English (LTR) support.
-5. Work on a feature branch and open a Pull Request to `main`.
+5. Collaborators and AI assistants (ChatGPT / Codex) may push directly to `main` after running the verification commands above; feature branches and PRs are optional.
