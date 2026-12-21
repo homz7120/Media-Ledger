@@ -31,29 +31,48 @@ function parseImportedFileText(filename, text) {
   const lowerName = String(filename || "").toLowerCase();
   const now = new Date().toISOString();
 
-  // 1. JSON (Media Ledger backup or generic array)
+  // 1. JSON (Media Ledger backup, Tachiyomi/Mihon/Kotatsu Manga backup, or generic array)
   if (lowerName.endsWith(".json") || text.trim().startsWith("[") || text.trim().startsWith("{")) {
     try {
       const parsed = JSON.parse(text);
-      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.library) ? parsed.library : Array.isArray(parsed?.items) ? parsed.items : [];
+      const isTachiyomi = Array.isArray(parsed?.backupManga);
+      const arr = isTachiyomi
+        ? parsed.backupManga
+        : Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.library)
+            ? parsed.library
+            : Array.isArray(parsed?.items)
+              ? parsed.items
+              : [];
+      const validTypes = ["movie", "tv", "anime", "manga", "comic"];
       return {
-        platform: "JSON",
+        platform: isTachiyomi ? "Tachiyomi / Mihon Manga" : "JSON",
         items: arr
           .filter((x) => x && (x.title || x.name))
-          .map((x, idx) => ({
-            id: x.id || `import:json:${idx}:${String(x.title || x.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-            title: String(x.title || x.name).trim(),
-            mediaType: ["movie", "tv", "anime"].includes(x.mediaType || x.category) ? (x.mediaType || x.category) : "tv",
-            category: ["movie", "tv", "anime"].includes(x.mediaType || x.category) ? (x.mediaType || x.category) : "tv",
-            watchStatus: ["watching", "completed", "planned", "dropped"].includes(x.watchStatus) ? x.watchStatus : "completed",
-            currentEpisode: Number(x.currentEpisode || x.watchedEps || 1),
-            totalEpisodes: Number(x.totalEpisodes || x.episodes || x.currentEpisode || 1),
-            userScore: Number(x.userScore || 0),
-            poster: x.poster || "",
-            genres: Array.isArray(x.genres) ? x.genres : [],
-            year: x.year ? String(x.year) : "",
-            updatedAt: now
-          }))
+          .map((x, idx) => {
+            const rawType = isTachiyomi ? "manga" : (x.mediaType || x.category || "tv");
+            const finalType = validTypes.includes(rawType) ? rawType : "tv";
+            const readChapters = Array.isArray(x.chapters)
+              ? x.chapters.filter((c) => c?.read).length
+              : Number(x.currentEpisode || x.watchedEps || x.readChapters || 1);
+            return {
+              id: x.id || `import:${finalType}:${idx}:${String(x.title || x.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+              title: String(x.title || x.name).trim(),
+              mediaType: finalType,
+              category: finalType,
+              watchStatus: ["watching", "completed", "planned", "dropped"].includes(x.watchStatus)
+                ? x.watchStatus
+                : isTachiyomi ? "watching" : "completed",
+              currentEpisode: readChapters,
+              totalEpisodes: Number(x.totalEpisodes || x.episodes || x.chapters?.length || readChapters || 1),
+              userScore: Number(x.userScore || 0),
+              poster: x.poster || x.thumbnailUrl || "",
+              genres: Array.isArray(x.genres) ? x.genres : Array.isArray(x.genre) ? x.genre : [],
+              year: x.year ? String(x.year) : "",
+              updatedAt: now
+            };
+          })
       };
     } catch {
       // fall through
@@ -205,6 +224,7 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
   const isAr = lang === "ar";
   const [tab, setTab] = useState("anilist");
   const [anilistUser, setAnilistUser] = useState(() => localStorage.getItem(ANILIST_USER_KEY) || "");
+  const [anilistType, setAnilistType] = useState("ANIME");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState(null);
@@ -220,12 +240,16 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
       const res = await fetch("/api/import/anilist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: u })
+        body: JSON.stringify({ username: u, mediaType: anilistType })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "تعذر جلب القائمة.");
       localStorage.setItem(ANILIST_USER_KEY, u);
-      setPreview({ platform: `AniList (${u})`, items: data.items || [] });
+      setPreview({
+        platform: `AniList ${anilistType === "MANGA" ? "Manga" : "Anime"} (${u})`,
+        items: data.items || [],
+        blockedCount: Number(data.blockedCount || 0)
+      });
     } catch (err) {
       setError(err?.message || "تعذر جلب قائمة AniList.");
     } finally {
@@ -303,6 +327,14 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
 
         {tab === "anilist" && (
           <form onSubmit={handleAniListFetch} style={{ display: "grid", gap: "10px" }}>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button type="button" className={`button ${anilistType === "ANIME" ? "button-primary" : "button-secondary"}`} style={{ padding: "6px 12px", fontSize: "0.8rem" }} onClick={() => setAnilistType("ANIME")}>
+                {isAr ? "قائمة الأنمي" : "Anime List"}
+              </button>
+              <button type="button" className={`button ${anilistType === "MANGA" ? "button-primary" : "button-secondary"}`} style={{ padding: "6px 12px", fontSize: "0.8rem" }} onClick={() => setAnilistType("MANGA")}>
+                {isAr ? "قائمة المانجا والمانهوا" : "Manga & Manhwa"}
+              </button>
+            </div>
             <p style={{ fontSize: "0.84rem", opacity: 0.82, margin: 0 }}>
               {isAr
                 ? "اكتب اسم حسابك العام في AniList وسنستورد قائمتك بضغطة زر (مع فحص واستبعاد تلقائي ومستقل لأي محتوى إباحي أو هنتاي عبر تصنيفنا وKuroiru):"
@@ -335,8 +367,9 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
         {tab === "files" && (
           <div style={{ display: "grid", gap: "12px" }}>
             <div style={{ fontSize: "0.82rem", opacity: 0.84, lineHeight: 1.65, padding: "12px", borderRadius: "12px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
-              <b>{isAr ? "المنصات المدعومة بملف التصدير الرسمي:" : "Supported official export files:"}</b>
+              <b>{isAr ? "المنصات المدعومة بملف التصدير أو النسخ الاحتياطي:" : "Supported official export & backup files:"}</b>
               <ul style={{ margin: "6px 0 0", paddingInlineStart: "18px" }}>
+                <li><b>{isAr ? "المانجا والكوميكس:" : "Manga & Comics:"}</b> {isAr ? "نسخ Mihon / Tachiyomi / Kotatsu (JSON)، وتصدير MangaDex / WeebCentral / Comix / BatCave / عاشق المانجا (CSV/JSON)" : "Mihon / Tachiyomi / Kotatsu JSON backups, plus MangaDex / WeebCentral / Comix / BatCave / Ashiq Al-Manga CSV/JSON"}</li>
                 <li><b>Netflix:</b> {isAr ? "ملف NetflixViewingHistory.csv (يُجمّع حلقات كل مسلسل تلقائياً)" : "NetflixViewingHistory.csv (auto-groups TV episodes & movies)"}</li>
                 <li><b>IMDb & Letterboxd:</b> {isAr ? "ملفات ratings.csv أو watched.csv أو watchlist.csv" : "ratings.csv, watched.csv, or watchlist.csv"}</li>
                 <li><b>MyAnimeList:</b> {isAr ? "ملف التصدير XML الرسمي من إعدادات MAL" : "Official MAL XML list export"}</li>

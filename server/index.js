@@ -333,18 +333,146 @@ async function searchKitsu(query) {
   });
 }
 
+async function searchMangaDex(query) {
+  const url = `https://api.mangadex.org/manga?title=${encodeURIComponent(query)}&limit=12&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc`;
+  const data = await getJson(url);
+  return (data?.data || []).map((m) => {
+    const a = m.attributes || {};
+    const title = a.title?.en || a.title?.["ja-ro"] || Object.values(a.title || {})[0] || "Unknown";
+    const coverRel = (m.relationships || []).find((r) => r.type === "cover_art");
+    const fileName = coverRel?.attributes?.fileName;
+    const poster = fileName ? `https://uploads.mangadex.org/covers/${m.id}/${fileName}.256.jpg` : "";
+    const genres = (a.tags || []).map((t) => t?.attributes?.name?.en).filter(Boolean).slice(0, 4);
+    return {
+      id: `mangadex:${m.id}`,
+      source: "mangadex",
+      mediaType: "manga",
+      title,
+      originalTitle: a.title?.ja || a.title?.["ja-ro"] || "",
+      year: a.year ? String(a.year) : "",
+      rating: 0,
+      poster,
+      backdrop: poster,
+      overview: String(a.description?.en || a.description?.ar || "").slice(0, 420),
+      genres,
+      episodes: Number(a.lastChapter || 0) || null
+    };
+  });
+}
+
+async function mangaDexTrending() {
+  const url = "https://api.mangadex.org/manga?limit=14&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc";
+  const data = await getJson(url);
+  return (data?.data || []).map((m) => {
+    const a = m.attributes || {};
+    const title = a.title?.en || a.title?.["ja-ro"] || Object.values(a.title || {})[0] || "Unknown";
+    const coverRel = (m.relationships || []).find((r) => r.type === "cover_art");
+    const fileName = coverRel?.attributes?.fileName;
+    const poster = fileName ? `https://uploads.mangadex.org/covers/${m.id}/${fileName}.256.jpg` : "";
+    const genres = (a.tags || []).map((t) => t?.attributes?.name?.en).filter(Boolean).slice(0, 4);
+    return {
+      id: `mangadex:${m.id}`,
+      source: "mangadex",
+      mediaType: "manga",
+      title,
+      originalTitle: a.title?.ja || "",
+      year: a.year ? String(a.year) : "",
+      rating: 0,
+      poster,
+      backdrop: poster,
+      overview: String(a.description?.en || "").slice(0, 420),
+      genres,
+      episodes: Number(a.lastChapter || 0) || null
+    };
+  });
+}
+
+async function searchAniListManga(query) {
+  const gql = `query ($search: String) {
+    Page(page: 1, perPage: 12) {
+      media(search: $search, type: MANGA, isAdult: false, sort: POPULARITY_DESC) {
+        id title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage averageScore chapters startDate { year } genres
+        description(asHtml: false)
+      }
+    }
+  }`;
+  const res = await fetch("https://graphql.anilist.co", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ query: gql, variables: { search: query } })
+  });
+  if (!res.ok) throw new Error(`AniList Manga HTTP ${res.status}`);
+  const data = await res.json();
+  return (data?.data?.Page?.media || []).map((m) => ({
+    id: `anilist-manga:${m.id}`,
+    source: "anilist-manga",
+    mediaType: "manga",
+    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+    originalTitle: m.title?.romaji || m.title?.native || "",
+    year: m.startDate?.year ? String(m.startDate.year) : "",
+    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    episodes: Number(m.chapters || 0) || null
+  }));
+}
+
+async function searchJikanManga(query) {
+  const data = await getJson(`https://api.jikan.moe/v4/manga?q=${encodeURIComponent(query)}&limit=10&sfw=true`);
+  return (data?.data || []).map((m) => ({
+    id: `jikan-manga:${m.mal_id}`,
+    source: "jikan-manga",
+    mediaType: "manga",
+    title: m.title_english || m.title || "Unknown",
+    originalTitle: m.title_japanese || m.title || "",
+    year: m.published?.prop?.from?.year ? String(m.published.prop.from.year) : "",
+    rating: Number(m.score || 0),
+    poster: m.images?.jpg?.large_image_url || m.images?.jpg?.image_url || "",
+    backdrop: m.images?.jpg?.large_image_url || "",
+    overview: String(m.synopsis || "").slice(0, 420),
+    genres: (m.genres || []).map((g) => g.name).slice(0, 4),
+    episodes: Number(m.chapters || 0) || null
+  }));
+}
+
+async function searchComics(query) {
+  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(query + " comic")}&limit=10`;
+  const data = await getJson(url);
+  return (data?.docs || [])
+    .filter((d) => d?.title)
+    .slice(0, 10)
+    .map((d, idx) => ({
+      id: `comic:${d.key?.replace(/\//g, "_") || idx}`,
+      source: "comics",
+      mediaType: "comic",
+      title: d.title,
+      originalTitle: d.title,
+      year: d.first_publish_year ? String(d.first_publish_year) : "",
+      rating: d.ratings_average ? Number((Number(d.ratings_average) * 2).toFixed(1)) : 0,
+      poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
+      backdrop: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
+      overview: Array.isArray(d.author_name) ? `By ${d.author_name.slice(0, 2).join(", ")}` : "Comic Series",
+      genres: ["Comics", ...(Array.isArray(d.subject) ? d.subject.slice(0, 2) : [])].slice(0, 4),
+      episodes: Number(d.edition_count || 1) || 1
+    }));
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     tmdbConfigured: hasTMDB,
     geminiConfigured: Boolean(GEMINI_API_KEY),
-    providers: { tvmaze: true, jikan: true, anilist: true, imdb: true, kitsu: true, tmdb: hasTMDB },
-    appVersion: "2.2.0"
+    providers: { tvmaze: true, jikan: true, anilist: true, imdb: true, kitsu: true, mangadex: true, comics: true, tmdb: hasTMDB },
+    appVersion: "3.0.0"
   });
 });
 
 app.get("/api/discover", async (req, res) => {
-  const type = ["all", "movie", "tv", "anime"].includes(req.query.type) ? req.query.type : "all";
+  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(req.query.type) ? req.query.type : "all";
   const tasks = [];
 
   if (type === "all" || type === "movie") {
@@ -357,6 +485,12 @@ app.get("/api/discover", async (req, res) => {
   if (type === "all" || type === "anime") {
     tasks.push(safeProvider("anilist", anilistTrending()));
     tasks.push(safeProvider("jikan", jikanTop()));
+  }
+  if (type === "all" || type === "manga") {
+    tasks.push(safeProvider("mangadex", mangaDexTrending()));
+  }
+  if (type === "comic") {
+    tasks.push(safeProvider("comics", searchComics("batman spider-man")));
   }
 
   const results = await Promise.all(tasks);
@@ -377,7 +511,7 @@ app.get("/api/discover", async (req, res) => {
 
 app.get("/api/search", async (req, res) => {
   const query = String(req.query.q || "").trim().slice(0, 120);
-  const type = ["all", "movie", "tv", "anime"].includes(req.query.type) ? req.query.type : "all";
+  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(req.query.type) ? req.query.type : "all";
   if (!query) return res.json({ items: [], tmdbConfigured: hasTMDB, providers: [] });
 
   const localMatches = searchMediaItems(EXTENDED_CATALOG, query, type);
@@ -401,6 +535,14 @@ app.get("/api/search", async (req, res) => {
       .then((result) => (result.data || []).map(normaliseJikan))));
     tasks.push(safeProvider("kitsu", searchKitsu(query)));
   }
+  if (type === "all" || type === "manga") {
+    tasks.push(safeProvider("mangadex", searchMangaDex(query)));
+    tasks.push(safeProvider("anilist-manga", searchAniListManga(query)));
+    tasks.push(safeProvider("jikan-manga", searchJikanManga(query)));
+  }
+  if (type === "all" || type === "comic") {
+    tasks.push(safeProvider("comics", searchComics(query)));
+  }
 
   const results = await Promise.all(tasks);
   res.set("Cache-Control", "public, max-age=60");
@@ -409,6 +551,137 @@ app.get("/api/search", async (req, res) => {
     tmdbConfigured: hasTMDB,
     providers: results.map(({ label, error, items }) => ({ id: label, available: !error, count: items.length, message: error }))
   });
+});
+
+// ---- Live Personalized Recommendations based on user's full watched history ----
+app.post("/api/recommendations", async (req, res) => {
+  try {
+    const genres = Array.isArray(req.body?.genres) ? req.body.genres.slice(0, 4).filter(Boolean) : [];
+    const excludeSet = new Set(
+      (Array.isArray(req.body?.excludeTitles) ? req.body.excludeTitles : [])
+        .map((t) => String(t || "").toLowerCase().trim())
+    );
+    const topGenre = genres[0] || "Action";
+    const gql = `query ($genre: String) {
+      anime: Page(page: 1, perPage: 12) {
+        media(type: ANIME, isAdult: false, genre: $genre, sort: SCORE_DESC) {
+          id title { english romaji }
+          coverImage { extraLarge large }
+          bannerImage averageScore episodes seasonYear genres
+          description(asHtml: false)
+        }
+      }
+      manga: Page(page: 1, perPage: 8) {
+        media(type: MANGA, isAdult: false, genre: $genre, sort: SCORE_DESC) {
+          id title { english romaji }
+          coverImage { extraLarge large }
+          bannerImage averageScore chapters startDate { year } genres
+          description(asHtml: false)
+        }
+      }
+    }`;
+    const apiRes = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: gql, variables: { genre: topGenre } })
+    });
+    const payload = apiRes.ok ? await apiRes.json().catch(() => null) : null;
+    const animeRows = (payload?.data?.anime?.media || []).map((m) => ({
+      id: `anilist:${m.id}`,
+      source: "anilist",
+      mediaType: "anime",
+      title: m.title?.english || m.title?.romaji || "Unknown",
+      year: m.seasonYear ? String(m.seasonYear) : "",
+      rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+      backdrop: m.bannerImage || "",
+      overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      episodes: Number(m.episodes || 0) || null,
+      matchPercent: Math.min(99, Math.max(82, Math.round((m.averageScore || 80) * 1.05))),
+      reason: `Matched your ${topGenre} taste`
+    }));
+    const mangaRows = (payload?.data?.manga?.media || []).map((m) => ({
+      id: `anilist-manga:${m.id}`,
+      source: "anilist-manga",
+      mediaType: "manga",
+      title: m.title?.english || m.title?.romaji || "Unknown",
+      year: m.startDate?.year ? String(m.startDate.year) : "",
+      rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+      backdrop: m.bannerImage || "",
+      overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 320),
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      episodes: Number(m.chapters || 0) || null,
+      matchPercent: Math.min(98, Math.max(80, Math.round((m.averageScore || 78) * 1.05))),
+      reason: `Top ${topGenre} manga pick`
+    }));
+
+    const combined = [...animeRows, ...mangaRows].filter(
+      (item) => !excludeSet.has(item.title.toLowerCase().trim())
+    );
+    res.json({ items: combined.slice(0, 16), topGenre });
+  } catch (err) {
+    res.json({ items: [], error: err?.message });
+  }
+});
+
+// ---- Personal Premieres (DON'T MISS A PREMIERE for titles user is actually watching) ----
+app.post("/api/premieres", async (req, res) => {
+  try {
+    const watchingList = Array.isArray(req.body?.titles) ? req.body.titles.slice(0, 14) : [];
+    if (!watchingList.length) return res.json({ premieres: [] });
+
+    const varDefs = watchingList.map((_, i) => `$q${i}: String`).join(", ");
+    const fields = watchingList
+      .map(
+        (_, i) => `
+        m${i}: Media(search: $q${i}, type: ANIME, status: RELEASING) {
+          id
+          title { english romaji }
+          coverImage { medium }
+          nextAiringEpisode { episode airingAt timeUntilAiring }
+        }`
+      )
+      .join("\n");
+    const variables = {};
+    watchingList.forEach((entry, i) => {
+      variables[`q${i}`] = String(entry?.title || entry || "").trim();
+    });
+
+    const premieres = [];
+    try {
+      const apiRes = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query: `query (${varDefs}) { ${fields} }`, variables })
+      });
+      if (apiRes.ok) {
+        const data = (await apiRes.json().catch(() => null))?.data || {};
+        watchingList.forEach((entry, i) => {
+          const m = data[`m${i}`];
+          if (!m?.nextAiringEpisode?.airingAt) return;
+          const airDate = new Date(m.nextAiringEpisode.airingAt * 1000);
+          premieres.push({
+            id: `air:${m.id}:${m.nextAiringEpisode.episode}`,
+            title: m.title?.english || m.title?.romaji || entry?.title,
+            episodeTitle: `Episode ${m.nextAiringEpisode.episode}`,
+            episode: m.nextAiringEpisode.episode,
+            date: airDate.toISOString().slice(0, 10),
+            airingAt: m.nextAiringEpisode.airingAt,
+            mediaType: "anime"
+          });
+        });
+      }
+    } catch {
+      // ignore AniList error
+    }
+
+    premieres.sort((a, b) => (a.airingAt || 0) - (b.airingAt || 0));
+    res.json({ premieres: premieres.slice(0, 8) });
+  } catch {
+    res.json({ premieres: [] });
+  }
 });
 
 app.get("/api/schedule", async (req, res) => {
@@ -906,11 +1179,12 @@ app.put("/api/ledger", async (req, res, next) => {
 app.post("/api/import/anilist", async (req, res) => {
   try {
     const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+    const reqType = String(req.body?.mediaType || "ANIME").toUpperCase() === "MANGA" ? "MANGA" : "ANIME";
     if (!username) {
       return res.status(400).json({ error: "يرجى إدخال اسم المستخدم في AniList." });
     }
-    const gql = `query ($userName: String) {
-      MediaListCollection(userName: $userName, type: ANIME) {
+    const gql = `query ($userName: String, $type: MediaType) {
+      MediaListCollection(userName: $userName, type: $type) {
         lists {
           status
           entries {
@@ -924,7 +1198,9 @@ app.post("/api/import/anilist", async (req, res) => {
               coverImage { extraLarge large }
               bannerImage
               episodes
+              chapters
               seasonYear
+              startDate { year }
               averageScore
               genres
               description(asHtml: false)
@@ -936,7 +1212,7 @@ app.post("/api/import/anilist", async (req, res) => {
     const apiRes = await fetch("https://graphql.anilist.co", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: gql, variables: { userName: username } })
+      body: JSON.stringify({ query: gql, variables: { userName: username, type: reqType } })
     });
     const payload = await apiRes.json().catch(() => null);
     if (!apiRes.ok || payload?.errors?.length) {
@@ -954,21 +1230,23 @@ app.post("/api/import/anilist", async (req, res) => {
     };
     const seen = new Set();
     const items = [];
+    const isManga = reqType === "MANGA";
     for (const list of lists) {
       for (const entry of list?.entries || []) {
         const m = entry?.media;
         if (!m?.id || seen.has(m.id)) continue;
         seen.add(m.id);
         const genres = Array.isArray(m.genres) ? [...m.genres] : [];
+        const totalUnits = isManga ? Number(m.chapters || 0) : Number(m.episodes || 0);
         const candidate = {
-          id: `anilist:${m.id}`,
-          source: "anilist",
-          mediaType: "anime",
-          category: "anime",
+          id: isManga ? `anilist-manga:${m.id}` : `anilist:${m.id}`,
+          source: isManga ? "anilist-manga" : "anilist",
+          mediaType: isManga ? "manga" : "anime",
+          category: isManga ? "manga" : "anime",
           isAdult: Boolean(m.isAdult),
           title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
           originalTitle: m.title?.romaji || m.title?.native || "",
-          year: m.seasonYear ? String(m.seasonYear) : "",
+          year: m.seasonYear ? String(m.seasonYear) : m.startDate?.year ? String(m.startDate.year) : "",
           rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
           userScore: Number(entry.score || 0),
           poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
@@ -977,7 +1255,7 @@ app.post("/api/import/anilist", async (req, res) => {
           genres: genres.slice(0, 5),
           watchStatus: statusMap[entry.status] || "watching",
           currentEpisode: Number(entry.progress || 0),
-          totalEpisodes: Number(m.episodes || 0) || Math.max(Number(entry.progress || 0), 1),
+          totalEpisodes: totalUnits || Math.max(Number(entry.progress || 0), 1),
           updatedAt: new Date().toISOString()
         };
         if (isLocallyBlockedAdult(candidate)) continue;
@@ -985,8 +1263,8 @@ app.post("/api/import/anilist", async (req, res) => {
         items.push(candidate);
       }
     }
-    const { safeItems, blockedCount } = await filterSafeImportItems(items, { maxExternalChecks: 25 });
-    res.json({ username, count: safeItems.length, blockedCount, items: safeItems });
+    const { safeItems, blockedCount } = await filterSafeImportItems(items);
+    res.json({ username, mediaType: reqType, count: safeItems.length, blockedCount, items: safeItems });
   } catch (err) {
     res.status(502).json({ error: err?.message || "تعذر الاتصال بـ AniList." });
   }

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, BarChart3, BookmarkPlus, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Activity, BarChart3, BookmarkPlus, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe, HelpCircle,
-  History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu,
-  Play, Plus, Search, Settings2, Sparkles, Star, Tv, X, CheckCheck,
+  History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
+  Play, Plus, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
   Telescope, CalendarClock, ShieldCheck, Bookmark, MonitorPlay, WandSparkles
 } from "lucide-react";
@@ -16,6 +16,8 @@ import PublicAuthGate from "./PublicAuthGate.jsx";
 import PlatformImportModal from "./PlatformImportModal.jsx";
 import OnboardingTour from "./OnboardingTour.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
+import YouTubeView from "./YouTubeView.jsx";
+import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
   computeStremioDiffFingerprint,
@@ -76,12 +78,45 @@ function Poster({ item, className = "", onClick, compact = false, lang = "en" })
   );
 }
 
-function MediaCard({ item, libraryEntry, onOpen, onToggleSave, featured = false, lang = "en", recommendation = false }) {
+function MediaCard({
+  item,
+  libraryEntry,
+  onOpen,
+  onToggleSave,
+  onInterested,
+  onNotInterested,
+  featured = false,
+  lang = "en",
+  recommendation = false
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const status = libraryEntry?.watchStatus;
   const statusText = status === "watching" ? t(lang, "statusWatching") : status === "completed" ? t(lang, "statusCompleted") : status === "dropped" ? t(lang, "statusDropped") : t(lang, "statusPlanned");
-  const catText = item?.mediaType === "movie" ? t(lang, "formatFilm") : item?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const isAr = lang === "ar";
+  const catText =
+    item?.mediaType === "movie"
+      ? t(lang, "formatFilm")
+      : item?.mediaType === "anime"
+        ? t(lang, "formatAnime")
+        : item?.mediaType === "manga"
+          ? (isAr ? "مانجا" : "Manga")
+          : item?.mediaType === "comic"
+            ? (isAr ? "كوميكس" : "Comic")
+            : t(lang, "formatSeries");
+
+  const handleContextMenu = (e) => {
+    if (!onInterested && !onNotInterested) return;
+    e.preventDefault();
+    setMenuOpen((v) => !v);
+  };
+
   return (
-    <article className={`media-card ${featured ? "media-card-featured" : ""} ${recommendation ? "media-card-rec" : ""}`}>
+    <article
+      className={`media-card ${featured ? "media-card-featured" : ""} ${recommendation ? "media-card-rec" : ""}`}
+      onContextMenu={handleContextMenu}
+      onMouseLeave={() => { if (menuOpen) setMenuOpen(false); }}
+      style={{ position: "relative" }}
+    >
       <div className="media-card-art">
         <Poster item={item} onClick={() => onOpen(item)} lang={lang} />
         {recommendation && item.matchPercent && (
@@ -92,6 +127,82 @@ function MediaCard({ item, libraryEntry, onOpen, onToggleSave, featured = false,
         <button className={`save-button ${libraryEntry ? "is-saved" : ""}`} type="button" title={libraryEntry ? "Remove from library" : "Add to library"} aria-label={libraryEntry ? `Remove ${item.title} from library` : `Add ${item.title} to library`} onClick={() => onToggleSave(item)}>
           {libraryEntry ? <Check size={16} /> : <Plus size={17} />}
         </button>
+        {(onInterested || onNotInterested) && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
+            aria-label={isAr ? "خيارات العمل" : "Card options"}
+            title={isAr ? "مهتم / غير مهتم (أو كليك يمين)" : "Interested / Not Interested"}
+            style={{
+              position: "absolute",
+              top: "10px",
+              insetInlineStart: "10px",
+              width: "28px",
+              height: "28px",
+              borderRadius: "999px",
+              border: "1px solid rgba(255,255,255,0.22)",
+              background: "rgba(10,12,20,0.78)",
+              color: "#fff",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              zIndex: 5
+            }}
+          >
+            <MoreVertical size={14} />
+          </button>
+        )}
+        {menuOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: "42px",
+              insetInlineStart: "8px",
+              zIndex: 25,
+              minWidth: "152px",
+              padding: "6px",
+              borderRadius: "12px",
+              background: "#121625",
+              border: "1px solid rgba(255,255,255,0.16)",
+              boxShadow: "0 12px 32px rgba(0,0,0,0.65)",
+              display: "grid",
+              gap: "4px"
+            }}
+          >
+            {onInterested && (
+              <button
+                type="button"
+                onClick={() => { onInterested(item); setMenuOpen(false); }}
+                style={{
+                  display: "flex", alignItems: "center", gap: "8px", width: "100%",
+                  padding: "7px 10px", borderRadius: "8px", border: "none",
+                  background: "rgba(52,211,153,0.12)", color: "#6ee7b7",
+                  fontSize: "0.78rem", fontWeight: 600, cursor: "pointer", textAlign: "start"
+                }}
+              >
+                <ThumbsUp size={13} />
+                <span>{isAr ? "مهتم (أضف للمكتبة)" : "Interested"}</span>
+              </button>
+            )}
+            {onNotInterested && (
+              <button
+                type="button"
+                onClick={() => { onNotInterested(item); setMenuOpen(false); }}
+                style={{
+                  display: "flex", alignItems: "center", gap: "8px", width: "100%",
+                  padding: "7px 10px", borderRadius: "8px", border: "none",
+                  background: "rgba(239,68,68,0.12)", color: "#fca5a5",
+                  fontSize: "0.78rem", fontWeight: 600, cursor: "pointer", textAlign: "start"
+                }}
+              >
+                <ThumbsDown size={13} />
+                <span>{isAr ? "غير مهتم (إخفاء)" : "Not Interested"}</span>
+              </button>
+            )}
+          </div>
+        )}
         {status && <span className="card-status">{statusText}</span>}
       </div>
       <button type="button" className="media-card-title" onClick={() => onOpen(item)} title={item.title}>{item.title}</button>
@@ -461,6 +572,101 @@ function App() {
     );
   }, [lang]);
 
+  const [prefs, setPrefs] = useState(() =>
+    safeJson(localStorage.getItem("media-ledger-prefs-v1"), {
+      accent: "#7c5cff",
+      density: "comfortable",
+      movieMins: 118,
+      tvMins: 45,
+      animeMins: 24,
+      mangaMins: 7
+    })
+  );
+  const [notInterestedIds, setNotInterestedIds] = useState(() =>
+    safeJson(localStorage.getItem("media_ledger_not_interested_v1"), [])
+  );
+  const [libraryGenre, setLibraryGenre] = useState("all");
+  const [liveRecs, setLiveRecs] = useState([]);
+  const [personalPremieres, setPersonalPremieres] = useState([]);
+
+  const updatePrefs = useCallback((patch) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      localStorage.setItem("media-ledger-prefs-v1", JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (prefs?.accent) {
+      document.documentElement.style.setProperty("--accent", prefs.accent);
+      document.documentElement.style.setProperty("--purple", prefs.accent);
+    }
+  }, [prefs?.accent]);
+
+  const handleMarkNotInterested = useCallback((item) => {
+    if (!item?.id) return;
+    setNotInterestedIds((prev) => {
+      if (prev.includes(item.id)) return prev;
+      const next = [...prev, item.id];
+      localStorage.setItem("media_ledger_not_interested_v1", JSON.stringify(next));
+      return next;
+    });
+    setToast(lang === "ar" ? `تم إخفاء "${item.title}" من التوصيات` : `Hidden "${item.title}" from recommendations`);
+  }, [lang]);
+
+  const handleResetNotInterested = useCallback(() => {
+    localStorage.removeItem("media_ledger_not_interested_v1");
+    setNotInterestedIds([]);
+    setToast(lang === "ar" ? "تمت إعادة إظهار جميع الأعمال المخفية" : "Reset Not Interested list");
+  }, [lang]);
+
+  useEffect(() => {
+    if (!cloudUser) return;
+    const genreCounts = new Map();
+    for (const entry of library) {
+      for (const g of entry.genres || []) {
+        const clean = String(g || "").trim();
+        if (clean) genreCounts.set(clean, (genreCounts.get(clean) || 0) + 1);
+      }
+    }
+    const topGenres = [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g).slice(0, 4);
+    const excludeTitles = library.map((x) => x.title);
+    let cancelled = false;
+    fetch("/api/recommendations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ genres: topGenres, excludeTitles })
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.items)) setLiveRecs(d.items);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [library, cloudUser]);
+
+  useEffect(() => {
+    if (!cloudUser) return;
+    const watching = library.filter((x) => x.watchStatus === "watching" || x.watchStatus === "planned").slice(0, 14);
+    if (!watching.length) {
+      setPersonalPremieres([]);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/premieres", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ titles: watching.map((x) => ({ title: x.title, mediaType: x.mediaType })) })
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.premieres)) setPersonalPremieres(d.premieres);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [library, cloudUser]);
+
   useEffect(() => {
     localStorage.setItem("media-ledger-lang", lang);
     document.documentElement.lang = lang;
@@ -479,6 +685,7 @@ function App() {
     { id: "discover", label: t(lang, "navDiscover"), icon: Compass },
     { id: "library", label: t(lang, "navLibrary"), icon: Layers3 },
     { id: "analytics", label: lang === "ar" ? "الإحصاءات" : "Analytics", icon: BarChart3 },
+    { id: "youtube", label: lang === "ar" ? "يوتيوب" : "YouTube", icon: Youtube },
     { id: "schedule", label: t(lang, "navSchedule"), icon: CalendarDays }
   ], [lang]);
 
@@ -486,7 +693,9 @@ function App() {
     { id: "all", label: t(lang, "catAll") },
     { id: "movie", label: t(lang, "catMovie") },
     { id: "tv", label: t(lang, "catTv") },
-    { id: "anime", label: t(lang, "catAnime") }
+    { id: "anime", label: t(lang, "catAnime") },
+    { id: "manga", label: lang === "ar" ? "مانجا" : "Manga" },
+    { id: "comic", label: lang === "ar" ? "كوميكس" : "Comics" }
   ], [lang]);
 
   const statuses = useMemo(() => [
@@ -667,22 +876,42 @@ function App() {
     return result;
   }, [items, category, searchTerm]);
 
-  const recommendations = useMemo(
-    () =>
-      getRecommendations({
-        library,
-        pool: items,
-        filterMode: recFilter,
-        lang,
-        limit: 6
-      }),
-    [library, items, recFilter, lang]
-  );
+  const notInterestedSet = useMemo(() => new Set(notInterestedIds), [notInterestedIds]);
+
+  const recommendations = useMemo(() => {
+    const localRecs = getRecommendations({
+      library,
+      pool: [...liveRecs, ...items].filter((x) => !notInterestedSet.has(x.id)),
+      filterMode: recFilter,
+      lang,
+      limit: 12
+    });
+    const combined = mergeMedia([...localRecs, ...liveRecs]).filter(
+      (x) => !notInterestedSet.has(x.id) && !library.some((l) => l.id === x.id || l.title?.toLowerCase() === x.title?.toLowerCase())
+    );
+    return combined.slice(0, 8);
+  }, [library, items, liveRecs, notInterestedSet, recFilter, lang]);
+
+  const dynamicLibraryGenres = useMemo(() => {
+    const counts = new Map();
+    for (const item of library) {
+      for (const g of item.genres || []) {
+        const clean = String(g || "").trim();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [library]);
 
   const sortedLibrary = useMemo(() => {
     let result = [...library];
     if (libraryStatus !== "all") result = result.filter((item) => item.watchStatus === libraryStatus);
     if (libraryType !== "all") result = result.filter((item) => item.mediaType === libraryType);
+    if (libraryGenre !== "all") {
+      result = result.filter((item) =>
+        (item.genres || []).some((g) => String(g || "").trim().toLowerCase() === libraryGenre.toLowerCase())
+      );
+    }
     if (libraryQuery.trim()) {
       result = searchMediaItems(result, libraryQuery.trim(), libraryType).filter((x) =>
         library.some((l) => l.id === x.id)
@@ -695,7 +924,7 @@ function App() {
       return new Date(b.updatedAt || b.addedAt || 0) - new Date(a.updatedAt || a.addedAt || 0);
     });
     return result;
-  }, [library, libraryStatus, libraryType, libraryQuery, sortBy]);
+  }, [library, libraryStatus, libraryType, libraryGenre, libraryQuery, sortBy]);
 
   const stats = useMemo(() => ({
     total: library.length,
@@ -705,10 +934,24 @@ function App() {
     episodes: library.reduce((sum, item) => sum + Number(item.currentEpisode || 0), 0),
     movies: library.filter((item) => item.mediaType === "movie").length,
     tv: library.filter((item) => item.mediaType === "tv").length,
-    anime: library.filter((item) => item.mediaType === "anime").length
+    anime: library.filter((item) => item.mediaType === "anime").length,
+    manga: library.filter((item) => item.mediaType === "manga").length,
+    comic: library.filter((item) => item.mediaType === "comic").length
   }), [library]);
 
-  const upcoming = useMemo(() => [...schedule].filter((item) => item.date >= new Date().toISOString().slice(0, 10)).slice(0, 5), [schedule]);
+  const upcoming = useMemo(() => {
+    const watchingTitles = new Set(
+      library
+        .filter((x) => x.watchStatus === "watching" || x.watchStatus === "planned")
+        .map((x) => String(x.title || "").toLowerCase().trim())
+    );
+    const matchedSchedule = schedule.filter(
+      (item) =>
+        item.date >= new Date().toISOString().slice(0, 10) &&
+        watchingTitles.has(String(item.title || "").toLowerCase().trim())
+    );
+    return [...personalPremieres, ...matchedSchedule].slice(0, 5);
+  }, [schedule, personalPremieres, library]);
   const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || DEMO_ITEMS[0], [items]);
   const goTo = (view) => { setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
   const onSearch = (event) => { event.preventDefault(); executeSearch(query); };
@@ -741,16 +984,22 @@ function App() {
     } catch (error) { setImportError(error.message || "Could not import this backup."); }
   };
 
-  const renderCardGrid = (data, { featured = false, recommendation = false } = {}) =>
-    data.length ? (
-      <div className={`media-grid ${featured ? "media-grid-featured" : ""}`}>
-        {data.map((item) => (
+  const renderCardGrid = (data, { featured = false, recommendation = false, isLibraryGrid = false } = {}) => {
+    const visible = isLibraryGrid ? data : data.filter((item) => !notInterestedSet.has(item.id));
+    return visible.length ? (
+      <div
+        className={`media-grid ${featured ? "media-grid-featured" : ""}`}
+        style={prefs?.density === "compact" ? { gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))", gap: "12px" } : undefined}
+      >
+        {visible.map((item) => (
           <MediaCard
             key={item.id}
             item={item}
             libraryEntry={getLibraryEntry(item)}
             onOpen={setSelected}
             onToggleSave={quickAdd}
+            onInterested={quickAdd}
+            onNotInterested={isLibraryGrid ? undefined : handleMarkNotInterested}
             featured={featured}
             recommendation={recommendation}
             lang={lang}
@@ -773,6 +1022,7 @@ function App() {
         }}
       />
     );
+  };
 
   if (!authChecked) {
     return (
@@ -1137,6 +1387,8 @@ function App() {
                   <option value="movie">{t(lang, "catMovie")}</option>
                   <option value="tv">{t(lang, "catTv")}</option>
                   <option value="anime">{t(lang, "catAnime")}</option>
+                  <option value="manga">{lang === "ar" ? "مانجا" : "Manga"}</option>
+                  <option value="comic">{lang === "ar" ? "كوميكس" : "Comics"}</option>
                 </select>
                 <label className="sr-only" htmlFor="library-sort">Sort library</label>
                 <select id="library-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
@@ -1155,18 +1407,44 @@ function App() {
                 </button>
               ))}
             </div>
-            {renderCardGrid(sortedLibrary)}
+            {dynamicLibraryGenres.length > 0 && (
+              <div style={{ display: "flex", gap: "7px", flexWrap: "wrap", marginBottom: "14px" }}>
+                <button
+                  type="button"
+                  className={libraryGenre === "all" ? "rec-pill active" : "rec-pill"}
+                  onClick={() => setLibraryGenre("all")}
+                >
+                  {lang === "ar" ? "كل التصنيفات" : "All Genres"}
+                </button>
+                {dynamicLibraryGenres.map(([genre, count]) => (
+                  <button
+                    key={genre}
+                    type="button"
+                    className={libraryGenre === genre ? "rec-pill active" : "rec-pill"}
+                    onClick={() => setLibraryGenre(genre)}
+                  >
+                    {genre} ({count})
+                  </button>
+                ))}
+              </div>
+            )}
+            {renderCardGrid(sortedLibrary, { isLibraryGrid: true })}
             {library.length === 0 && <div className="library-empty-foot"><p>Your collection starts with one title.</p><button className="text-action" type="button" onClick={() => goTo("discover")}>{t(lang, "exploreAll")} <ArrowUpRight size={14} /></button></div>}
-            {library.length > 0 && <div className="library-endnote"><CheckCircleIcon /> Your library is saved locally in this browser. Export a backup to move it to another device.</div>}
+            {library.length > 0 && <div className="library-endnote"><CheckCircleIcon /> Your library is saved privately to your cloud account.</div>}
           </div>}
 
           {activeNav === "analytics" && (
             <AnalyticsView
               library={library}
               lang={lang}
+              prefs={prefs}
               onOpenItem={(item) => setSelected(item)}
               onGoDiscover={() => goTo("discover")}
             />
+          )}
+
+          {activeNav === "youtube" && (
+            <YouTubeView lang={lang} library={library} />
           )}
 
           {activeNav === "schedule" && <div className="page-view">
@@ -1214,18 +1492,27 @@ function App() {
       </button>
 
       {selected && <DetailModal key={selected.id} item={selected} entry={getLibraryEntry(selected)} onClose={() => setSelected(null)} onSave={addOrUpdate} onRemove={removeItem} onProgress={updateProgress} lang={lang} />}
-      {settingsOpen && <div className="modal-backdrop settings-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setSettingsOpen(false); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-label="Settings and data"><div className="settings-heading"><div><p className="eyebrow"><Settings2 size={13} /> MAKE IT YOURS</p><h2>{t(lang, "settingsNav")}</h2><p>Manage language, metadata sources and protect your library.</p></div><button className="icon-button" type="button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={19} /></button></div>
-        <div className="settings-group">
-          <h3><Globe size={16} /> Language · اللغة</h3>
-          <div className="settings-button-row">
-            <button type="button" className={`button ${lang === "ar" ? "button-primary" : "button-secondary"}`} onClick={() => setLang("ar")}>العربية (RTL)</button>
-            <button type="button" className={`button ${lang === "en" ? "button-primary" : "button-secondary"}`} onClick={() => setLang("en")}>English (LTR)</button>
-          </div>
-        </div>
-        <div className="settings-group"><h3><Activity size={16} /> Metadata providers</h3><div className="settings-provider"><div className="provider-logo provider-tvmaze">TV</div><div><b>TVmaze</b><p>TV discovery, schedules and episode guides</p></div><span className="connection-status"><span /> Public API</span></div><div className="settings-provider"><div className="provider-logo provider-jikan">J</div><div><b>Jikan / MyAnimeList</b><p>Anime catalogue, synopsis and scores</p></div><span className="connection-status"><span /> Public API</span></div><div className="settings-provider"><div className="provider-logo provider-tmdb">TMDB</div><div><b>The Movie Database</b><p>Movies, TV discovery and detailed episode lists</p></div><span className={`connection-status ${health.tmdbConfigured ? "" : "connection-optional"}`}><span />{health.tmdbConfigured ? "Connected" : "Optional"}</span></div></div>
-        <div className="settings-group"><h3><ShieldCheck size={16} /> Your data</h3><p className="settings-body">Your watchlist, progress and private notes are stored in this browser using local storage.</p><div className="settings-button-row"><button className="button button-secondary" type="button" onClick={exportLibrary}><Download size={15} /> Export backup</button><label className="button button-secondary import-button"><Upload size={15} /> Import backup<input type="file" accept=".json,application/json" onChange={importLibrary} /></label></div>{importError && <p className="inline-error">{importError}</p>}{importInfo && <p className="inline-success"><Check size={14} /> {importInfo}</p>}{confirmClear ? (<div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "15px" }}><span style={{ fontSize: "10px", color: "#fca5a5" }}>Erase all saved items?</span><button className="button button-quiet danger-text" style={{ padding: "4px 8px", fontSize: "10px" }} type="button" onClick={() => { setLibrary([]); setToast("Library cleared"); setConfirmClear(false); }}>Yes, clear</button><button className="button button-quiet" style={{ padding: "4px 8px", fontSize: "10px" }} type="button" onClick={() => setConfirmClear(false)}>Cancel</button></div>) : (<button className="clear-data-button" type="button" onClick={() => setConfirmClear(true)}> <Trash2 size={14} /> Clear my library</button>)}</div>
-        <div className="settings-bottom"><span>Media Ledger v2.2</span><a href="https://github.com/homz7120/Media-Ledger" target="_blank" rel="noreferrer">Open project repository <ArrowUpRight size={13} /></a></div>
-      </section></div>}
+      {settingsOpen && (
+        <SettingsModal
+          lang={lang}
+          setLang={setLang}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          health={health}
+          notInterestedCount={notInterestedIds.length}
+          onResetNotInterested={handleResetNotInterested}
+          onOpenCloud={() => setCloudOpen(true)}
+          onOpenImport={() => setImportOpen(true)}
+          onOpenStremio={() => setStremioOpen(true)}
+          onStartTour={() => setTourOpen(true)}
+          exportLibrary={exportLibrary}
+          importLibrary={importLibrary}
+          importError={importError}
+          importInfo={importInfo}
+          onClearLibrary={() => { setLibrary([]); setToast(lang === "ar" ? "تم مسح المكتبة" : "Library cleared"); }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
       {assistantOpen && <AIAssistantModal library={library} fallbackItems={items.length ? items : DEMO_ITEMS} onApplyProgress={updateProgress} onClose={() => setAssistantOpen(false)} />}
       <AIChatDrawer
         open={aiChatOpen}

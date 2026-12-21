@@ -1,0 +1,255 @@
+import React, { useState } from "react";
+import {
+  Activity, ArrowUpRight, Check, Cloud, Download, EyeOff, Globe, HelpCircle,
+  Palette, RotateCcw, Settings2, ShieldCheck, Sliders, Trash2, Tv, Upload, X
+} from "lucide-react";
+
+const ACCENT_PRESETS = [
+  { id: "violet", label: "Violet", color: "#7c5cff" },
+  { id: "emerald", label: "Emerald", color: "#10b981" },
+  { id: "sky", label: "Ocean", color: "#0ea5e9" },
+  { id: "rose", label: "Rose", color: "#f43f5e" },
+  { id: "amber", label: "Gold", color: "#f59e0b" },
+  { id: "cyan", label: "Cyan", color: "#06b6d4" }
+];
+
+export default function SettingsModal({
+  lang,
+  setLang,
+  prefs,
+  onUpdatePrefs,
+  health,
+  notInterestedCount,
+  onResetNotInterested,
+  onOpenCloud,
+  onOpenImport,
+  onOpenStremio,
+  onStartTour,
+  exportLibrary,
+  importLibrary,
+  importError,
+  importInfo,
+  onClearLibrary,
+  onClose
+}) {
+  const isAr = lang === "ar";
+  const [tab, setTab] = useState("appearance");
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  return (
+    <div
+      className="modal-backdrop settings-backdrop"
+      role="presentation"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <section className="settings-modal" role="dialog" aria-modal="true" aria-label="Power Settings" style={{ maxWidth: "660px" }}>
+        <div className="settings-heading">
+          <div>
+            <p className="eyebrow"><Settings2 size={13} /> POWER SETTINGS</p>
+            <h2>{isAr ? "الإعدادات والتحكم الكامل" : "Settings & Customization"}</h2>
+            <p>{isAr ? "خصّص المظهر، معايير الإحصاءات، التوصيات، والبيانات بحرية كاملة." : "Customize appearance, analytics calibration, recommendations, and data."}</p>
+          </div>
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close settings"><X size={19} /></button>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px", marginBottom: "16px" }}>
+          {[
+            { id: "appearance", icon: Palette, label: isAr ? "المظهر واللغة" : "Appearance" },
+            { id: "preferences", icon: Sliders, label: isAr ? "التخصيص والإحصاءات" : "Preferences" },
+            { id: "providers", icon: Activity, label: isAr ? "المنصات والمصادر" : "Providers" },
+            { id: "data", icon: ShieldCheck, label: isAr ? "البيانات والخصوصية" : "Data & Backup" }
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`button ${tab === t.id ? "button-primary" : "button-secondary"}`}
+              onClick={() => setTab(t.id)}
+              style={{ padding: "7px 12px", fontSize: "0.82rem" }}
+            >
+              <t.icon size={14} />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {tab === "appearance" && (
+          <div style={{ display: "grid", gap: "16px" }}>
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><Globe size={16} /> {isAr ? "اللغة والاتجاه" : "Language & Direction"}</h3>
+              <div className="settings-button-row">
+                <button type="button" className={`button ${lang === "ar" ? "button-primary" : "button-secondary"}`} onClick={() => setLang("ar")}>العربية (RTL)</button>
+                <button type="button" className={`button ${lang === "en" ? "button-primary" : "button-secondary"}`} onClick={() => setLang("en")}>English (LTR)</button>
+              </div>
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><Palette size={16} /> {isAr ? "اللون الرئيسي للتطبيق" : "Accent Color"}</h3>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {ACCENT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onUpdatePrefs({ accent: preset.color })}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "7px",
+                      padding: "8px 12px",
+                      borderRadius: "10px",
+                      border: prefs.accent === preset.color ? `2px solid ${preset.color}` : "1px solid rgba(255,255,255,0.14)",
+                      background: "rgba(255,255,255,0.05)",
+                      color: "inherit",
+                      cursor: "pointer",
+                      fontSize: "0.82rem"
+                    }}
+                  >
+                    <span style={{ width: "14px", height: "14px", borderRadius: "50%", background: preset.color }} />
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><Sliders size={16} /> {isAr ? "كثافة عرض البطاقات" : "Card Density"}</h3>
+              <div className="settings-button-row">
+                <button
+                  type="button"
+                  className={`button ${prefs.density !== "compact" ? "button-primary" : "button-secondary"}`}
+                  onClick={() => onUpdatePrefs({ density: "comfortable" })}
+                >
+                  {isAr ? "مريح (افتراضي)" : "Comfortable"}
+                </button>
+                <button
+                  type="button"
+                  className={`button ${prefs.density === "compact" ? "button-primary" : "button-secondary"}`}
+                  onClick={() => onUpdatePrefs({ density: "compact" })}
+                >
+                  {isAr ? "مضغوط (أعمال أكثر)" : "Compact"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === "preferences" && (
+          <div style={{ display: "grid", gap: "16px" }}>
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><Sliders size={16} /> {isAr ? "معايرة حساب ساعات المشاهدة والقراءة (بالدقائق)" : "Watch & Read Time Calibration (minutes)"}</h3>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                {[
+                  { key: "movieMins", label: isAr ? "متوسط مدة الفيلم" : "Avg Movie (min)", fallback: 118 },
+                  { key: "tvMins", label: isAr ? "متوسط حلقة المسلسل" : "Avg TV Episode (min)", fallback: 45 },
+                  { key: "animeMins", label: isAr ? "متوسط حلقة الأنمي" : "Avg Anime Episode (min)", fallback: 24 },
+                  { key: "mangaMins", label: isAr ? "متوسط فصل المانجا/الكوميك" : "Avg Manga Chapter (min)", fallback: 7 }
+                ].map((field) => (
+                  <label key={field.key} style={{ display: "grid", gap: "4px", fontSize: "0.8rem" }}>
+                    <span style={{ opacity: 0.8 }}>{field.label}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={prefs[field.key] ?? field.fallback}
+                      onChange={(e) => onUpdatePrefs({ [field.key]: Math.max(1, Number(e.target.value) || field.fallback) })}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid rgba(255,255,255,0.16)",
+                        background: "rgba(255,255,255,0.05)",
+                        color: "inherit"
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><EyeOff size={16} /> {isAr ? "الأعمال المخفية (غير مهتم)" : "Hidden Titles (Not Interested)"}</h3>
+              <p className="settings-body">
+                {isAr
+                  ? `قمت بإخفاء ${notInterestedCount} عمل من التوصيات. يمكنك إعادة إظهارها جميعاً في أي وقت.`
+                  : `You have hidden ${notInterestedCount} titles from recommendations.`}
+              </p>
+              <button
+                type="button"
+                className="button button-secondary"
+                disabled={notInterestedCount === 0}
+                onClick={onResetNotInterested}
+              >
+                <RotateCcw size={14} />
+                <span>{isAr ? "إعادة إظهار جميع الأعمال المخفية" : "Reset Not Interested List"}</span>
+              </button>
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><HelpCircle size={16} /> {isAr ? "الجولة التعريفية" : "Guided Tour"}</h3>
+              <button type="button" className="button button-secondary" onClick={() => { onClose(); onStartTour(); }}>
+                <HelpCircle size={14} />
+                <span>{isAr ? "إعادة تشغيل الجولة التعريفية" : "Replay Guided Tour"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === "providers" && (
+          <div className="settings-group" style={{ margin: 0 }}>
+            <h3><Activity size={16} /> {isAr ? "المنصات ومصادر البيانات المربوطة" : "Connected Metadata & Reader Providers"}</h3>
+            {[
+              { code: "AL", name: "AniList", desc: isAr ? "أنمي ومانجا وبث الحلقات القادمة" : "Anime, Manga & Live Airing" },
+              { code: "MD", name: "MangaDex / WeebCentral / Comix / عاشق المانجا", desc: isAr ? "بحث وروابط قراءة المانجا والمانهوا" : "Manga & Manhwa search + reader links" },
+              { code: "BC", name: "Comics & BatCave", desc: isAr ? "الكوميكس العالمية وروابط القراءة" : "Comics discovery & reader links" },
+              { code: "IM", name: "IMDb & TVmaze", desc: isAr ? "أفلام ومسلسلات وجداول العرض" : "Movies, TV & Schedules" },
+              { code: "JK", name: "Jikan (MyAnimeList) & Kitsu", desc: isAr ? "قاعدة بيانات الأنمي والمانجا" : "MAL & Kitsu Anime/Manga" },
+              { code: "TM", name: "TMDB", desc: health.tmdbConfigured ? "Connected" : "Optional API key" }
+            ].map((p) => (
+              <div className="settings-provider" key={p.name}>
+                <div className="provider-logo provider-tvmaze">{p.code}</div>
+                <div><b>{p.name}</b><p>{p.desc}</p></div>
+                <span className="connection-status"><span /> Active</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === "data" && (
+          <div style={{ display: "grid", gap: "14px" }}>
+            <div className="settings-group" style={{ margin: 0 }}>
+              <h3><ShieldCheck size={16} /> {isAr ? "النسخ الاحتياطي والربط" : "Backup & Integrations"}</h3>
+              <div className="settings-button-row" style={{ flexWrap: "wrap" }}>
+                <button className="button button-secondary" type="button" onClick={() => { onClose(); onOpenCloud(); }}><Cloud size={15} /> {isAr ? "الحفظ السحابي" : "Cloud Save"}</button>
+                <button className="button button-secondary" type="button" onClick={() => { onClose(); onOpenImport(); }}><Upload size={15} /> {isAr ? "استيراد المنصات" : "Platform Import"}</button>
+                <button className="button button-secondary" type="button" onClick={() => { onClose(); onOpenStremio(); }}><Tv size={15} /> Stremio</button>
+                <button className="button button-secondary" type="button" onClick={exportLibrary}><Download size={15} /> {isAr ? "تصدير JSON" : "Export JSON"}</button>
+                <label className="button button-secondary import-button"><Upload size={15} /> {isAr ? "استيراد JSON" : "Import JSON"}<input type="file" accept=".json,application/json" onChange={importLibrary} /></label>
+              </div>
+              {importError && <p className="inline-error">{importError}</p>}
+              {importInfo && <p className="inline-success"><Check size={14} /> {importInfo}</p>}
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
+              {confirmClear ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontSize: "0.82rem", color: "#fca5a5" }}>{isAr ? "هل أنت متأكد من مسح كامل المكتبة؟" : "Erase all saved items?"}</span>
+                  <button className="button button-quiet danger-text" type="button" onClick={() => { onClearLibrary(); setConfirmClear(false); }}>{isAr ? "نعم، امسح" : "Yes, clear"}</button>
+                  <button className="button button-quiet" type="button" onClick={() => setConfirmClear(false)}>{isAr ? "إلغاء" : "Cancel"}</button>
+                </div>
+              ) : (
+                <button className="clear-data-button" type="button" onClick={() => setConfirmClear(true)}>
+                  <Trash2 size={14} /> {isAr ? "مسح مكتبتي بالكامل" : "Clear my library"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="settings-bottom">
+          <span>Media Ledger v3.0 · All-in-One Edition</span>
+          <a href="https://github.com/homz7120/Media-Ledger" target="_blank" rel="noreferrer">
+            GitHub <ArrowUpRight size={13} />
+          </a>
+        </div>
+      </section>
+    </div>
+  );
+}

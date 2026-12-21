@@ -1,40 +1,60 @@
 import React, { useMemo } from "react";
-import { Award, BarChart3, CheckCheck, Clock3, Film, Flame, Layers3, Sparkles, Star, Tv } from "lucide-react";
+import { Award, BarChart3, BookOpen, CheckCheck, Clock3, Film, Flame, Layers3, Sparkles, Star, Tv, Youtube } from "lucide-react";
+import { loadYouTubeStats } from "./YouTubeView.jsx";
 
-export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover }) {
+export default function AnalyticsView({ library, lang, prefs, onOpenItem, onGoDiscover }) {
   const isAr = lang === "ar";
+  const ytStats = useMemo(() => loadYouTubeStats(), []);
+
+  const movieMins = Number(prefs?.movieMins || 118);
+  const tvMins = Number(prefs?.tvMins || 45);
+  const animeMins = Number(prefs?.animeMins || 24);
+  const mangaMins = Number(prefs?.mangaMins || 7);
 
   const metrics = useMemo(() => {
     let movies = 0;
     let tv = 0;
     let anime = 0;
+    let manga = 0;
+    let comic = 0;
     let completed = 0;
     let watching = 0;
     let planned = 0;
+    let dropped = 0;
     let episodes = 0;
+    let chapters = 0;
     let totalMinutes = 0;
     let scoreSum = 0;
     let scoreCount = 0;
     const genreCounts = new Map();
+    const monthlyCounts = new Map();
 
     for (const item of library) {
       const type = item.mediaType || item.category || "tv";
       if (type === "movie") movies++;
       else if (type === "anime") anime++;
+      else if (type === "manga") manga++;
+      else if (type === "comic") comic++;
       else tv++;
 
       if (item.watchStatus === "completed") completed++;
       else if (item.watchStatus === "watching") watching++;
       else if (item.watchStatus === "planned") planned++;
+      else if (item.watchStatus === "dropped") dropped++;
 
-      const ep = Number(item.currentEpisode || 0);
-      episodes += ep;
-      if (type === "movie") {
-        if (item.watchStatus === "completed" || ep > 0) totalMinutes += 118;
-      } else if (type === "anime") {
-        totalMinutes += ep * 24;
+      const units = Number(item.currentEpisode || 0);
+      if (type === "manga" || type === "comic") {
+        chapters += units;
+        totalMinutes += units * mangaMins;
       } else {
-        totalMinutes += ep * 45;
+        episodes += units;
+        if (type === "movie") {
+          if (item.watchStatus === "completed" || units > 0) totalMinutes += movieMins;
+        } else if (type === "anime") {
+          totalMinutes += units * animeMins;
+        } else {
+          totalMinutes += units * tvMins;
+        }
       }
 
       const sc = Number(item.userScore || item.rating || 0);
@@ -47,15 +67,23 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
         const clean = String(g || "").trim();
         if (clean) genreCounts.set(clean, (genreCounts.get(clean) || 0) + 1);
       }
+
+      if (item.updatedAt) {
+        const ym = String(item.updatedAt).slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) {
+          monthlyCounts.set(ym, (monthlyCounts.get(ym) || 0) + 1);
+        }
+      }
     }
 
-    const totalHours = Math.round(totalMinutes / 60);
-    const totalDays = (totalHours / 24).toFixed(1);
+    const mediaHours = Math.round(totalMinutes / 60);
+    const ytHours = Number(ytStats?.estHours || 0);
+    const grandTotalHours = mediaHours + ytHours;
+    const totalDays = (grandTotalHours / 24).toFixed(1);
     const completionRate = library.length ? Math.round((completed / library.length) * 100) : 0;
     const avgScore = scoreCount ? (scoreSum / scoreCount).toFixed(1) : "—";
-    const topGenres = [...genreCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8);
+    const topGenres = [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const recentMonths = [...monthlyCounts.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
     const topRated = [...library]
       .filter((x) => Number(x.userScore || x.rating || 0) > 0)
       .sort((a, b) => Number(b.userScore || b.rating || 0) - Number(a.userScore || a.rating || 0))
@@ -64,23 +92,29 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
     const badges = [
       { id: "first", unlocked: library.length >= 1, title: isAr ? "بداية الرحلة" : "First Step", desc: isAr ? "أضفت أول عمل لمكتبتك" : "Added your first title" },
       { id: "ten", unlocked: completed >= 10, title: isAr ? "مُنجز محترف" : "Finisher", desc: isAr ? "أكملت 10 أعمال أو أكثر" : "Completed 10+ titles" },
-      { id: "eps50", unlocked: episodes >= 50, title: isAr ? "ماراثون الحلقات" : "Binge Watcher", desc: isAr ? "شاهدت 50 حلقة أو أكثر" : "Watched 50+ episodes" },
-      { id: "poly", unlocked: movies > 0 && tv > 0 && anime > 0, title: isAr ? "متذوق شامل" : "All-Rounder", desc: isAr ? "تشاهد أفلام ومسلسلات وأنمي" : "Movies, TV & Anime fan" }
+      { id: "eps100", unlocked: episodes + chapters >= 100, title: isAr ? "ماراثون 100+" : "100+ Club", desc: isAr ? "تجاوزت 100 حلقة أو فصل" : "Logged 100+ episodes/chapters" },
+      { id: "reader", unlocked: manga + comic >= 1, title: isAr ? "قارئ مانجا وكوميكس" : "Manga & Comic Reader", desc: isAr ? "أضفت مانجا أو كوميكس لمكتبتك" : "Tracked manga or comics" },
+      { id: "poly", unlocked: [movies, tv, anime].filter((v) => v > 0).length >= 3, title: isAr ? "متذوق شامل" : "All-Rounder", desc: isAr ? "تشاهد أفلام ومسلسلات وأنمي" : "Movies, TV & Anime fan" }
     ];
 
-    return { movies, tv, anime, completed, watching, planned, episodes, totalHours, totalDays, completionRate, avgScore, topGenres, topRated, badges };
-  }, [library, isAr]);
+    return {
+      movies, tv, anime, manga, comic,
+      completed, watching, planned, dropped,
+      episodes, chapters, mediaHours, ytHours, grandTotalHours, totalDays,
+      completionRate, avgScore, topGenres, recentMonths, topRated, badges
+    };
+  }, [library, ytStats, movieMins, tvMins, animeMins, mangaMins, isAr]);
 
   return (
     <div className="page-view">
       <div className="page-heading-block">
         <div>
-          <p className="eyebrow"><BarChart3 size={13} /> {isAr ? "تحليلات المشاهدة" : "WATCH ANALYTICS"}</p>
-          <h1>{isAr ? "إحصاءاتك الشخصية" : "Your Watch Stats"}<span>.</span></h1>
+          <p className="eyebrow"><BarChart3 size={13} /> {isAr ? "تحليلات حقيقية من مكتبتك" : "REAL-DATA WATCH ANALYTICS"}</p>
+          <h1>{isAr ? "إحصاءاتك الشاملة" : "Your Real Watch Analytics"}<span>.</span></h1>
           <p className="welcome-sub">
             {isAr
-              ? "ملخص شامل لوقتك في المشاهدة، توزيع المنصات، أكثر التصنيفات التي تحبها، وإنجازاتك."
-              : "A complete breakdown of your watch hours, format balance, top genres, and milestones."}
+              ? "إحصاءات دقيقة مبنية على بياناتك الحقيقية في الأفلام والمسلسلات والأنمي والمانجا والكوميكس ويوتيوب."
+              : "Real metrics calculated directly from your Movies, TV, Anime, Manga, Comics, and YouTube logs."}
           </p>
         </div>
       </div>
@@ -88,25 +122,28 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
       <section className="stats-grid">
         <div className="stat-card">
           <span className="stat-icon stat-purple"><Clock3 size={18} /></span>
-          <span className="stat-label">{isAr ? "وقت المشاهدة التقديري" : "Est. Watch Time"}</span>
-          <strong>{metrics.totalHours}h</strong>
-          <small>{isAr ? `حوالي ${metrics.totalDays} يوم` : `~${metrics.totalDays} days total`}</small>
+          <span className="stat-label">{isAr ? "إجمالي ساعات الترفيه" : "Total Watch & Read Time"}</span>
+          <strong>{metrics.grandTotalHours}h</strong>
+          <small>
+            {isAr ? `حوالي ${metrics.totalDays} يوم` : `~${metrics.totalDays} days`}
+            {metrics.ytHours > 0 ? ` (+${metrics.ytHours}h YT)` : ""}
+          </small>
         </div>
         <div className="stat-card">
           <span className="stat-icon stat-green"><CheckCheck size={18} /></span>
-          <span className="stat-label">{isAr ? "نسبة الإكمال" : "Completion Rate"}</span>
+          <span className="stat-label">{isAr ? "نسبة الإكمال الفعلية" : "Completion Rate"}</span>
           <strong>{metrics.completionRate}%</strong>
-          <small>{metrics.completed} / {library.length} {isAr ? "عمل" : "titles"}</small>
+          <small>{metrics.completed} / {library.length} {isAr ? "عمل مكتمل" : "completed"}</small>
         </div>
         <div className="stat-card">
           <span className="stat-icon stat-blue"><Flame size={18} /></span>
-          <span className="stat-label">{isAr ? "الحلقات المسجّلة" : "Episodes Logged"}</span>
-          <strong>{metrics.episodes}</strong>
-          <small>{metrics.watching} {isAr ? "قيد المشاهدة حالياً" : "currently watching"}</small>
+          <span className="stat-label">{isAr ? "الحلقات والفصول" : "Episodes & Chapters"}</span>
+          <strong>{metrics.episodes + metrics.chapters}</strong>
+          <small>{metrics.episodes} {isAr ? "حلقة" : "ep"} · {metrics.chapters} {isAr ? "فصل" : "ch"}</small>
         </div>
         <div className="stat-card">
           <span className="stat-icon stat-amber"><Star size={18} /></span>
-          <span className="stat-label">{isAr ? "متوسط التقييم" : "Average Score"}</span>
+          <span className="stat-label">{isAr ? "متوسط تقييمك" : "Average Score"}</span>
           <strong>{metrics.avgScore}</strong>
           <small>{isAr ? "من 10" : "out of 10"}</small>
         </div>
@@ -116,15 +153,17 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
         <div className="mini-panel">
           <div className="mini-panel-heading">
             <div>
-              <p className="eyebrow">{isAr ? "توزيع المكتبة" : "FORMAT BREAKDOWN"}</p>
-              <h3>{isAr ? "أفلام، مسلسلات، وأنمي" : "Movies, Series & Anime"}</h3>
+              <p className="eyebrow">{isAr ? "توزيع الأنواع" : "FORMAT DISTRIBUTION"}</p>
+              <h3>{isAr ? "أفلام، مسلسلات، أنمي، مانجا وكوميكس" : "All Formats"}</h3>
             </div>
             <Layers3 size={18} />
           </div>
           {[
             { id: "movie", icon: Film, label: isAr ? "أفلام" : "Movies", value: metrics.movies },
             { id: "tv", icon: Tv, label: isAr ? "مسلسلات" : "TV Series", value: metrics.tv },
-            { id: "anime", icon: Sparkles, label: isAr ? "أنمي" : "Anime", value: metrics.anime }
+            { id: "anime", icon: Sparkles, label: isAr ? "أنمي" : "Anime", value: metrics.anime },
+            { id: "manga", icon: BookOpen, label: isAr ? "مانجا" : "Manga", value: metrics.manga },
+            { id: "comic", icon: BookOpen, label: isAr ? "كوميكس" : "Comics", value: metrics.comic }
           ].map((row) => (
             <div className="distribution-row" key={row.id} style={{ cursor: "default" }}>
               <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><row.icon size={14} /> {row.label}</span>
@@ -139,8 +178,8 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
         <div className="mini-panel">
           <div className="mini-panel-heading">
             <div>
-              <p className="eyebrow">{isAr ? "ذوقك المفضّل" : "YOUR TASTE DNA"}</p>
-              <h3>{isAr ? "أكثر التصنيفات مشاهدة" : "Top Genres"}</h3>
+              <p className="eyebrow">{isAr ? "بصمة ذوقك" : "GENRE DNA"}</p>
+              <h3>{isAr ? "أكثر التصنيفات الحقيقية في مكتبتك" : "Top Genres in Your Library"}</h3>
             </div>
             <Sparkles size={18} />
           </div>
@@ -156,7 +195,7 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
             ))
           ) : (
             <div className="mini-empty">
-              {isAr ? "أضف أعمالاً لمكتبتك ليتم تحليل تصنيفاتك المفضلة تلقائياً." : "Add titles to your library to analyze your favorite genres."}
+              {isAr ? "أضف أعمالاً لمكتبتك لتحليل تصنيفاتك المفضلة تلقائياً." : "Add titles to analyze your top genres."}
               <div style={{ marginTop: "10px" }}>
                 <button type="button" className="button button-primary" onClick={onGoDiscover}>
                   {isAr ? "استكشف الأعمال" : "Discover Titles"}
@@ -167,14 +206,41 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
         </div>
       </section>
 
+      {metrics.recentMonths.length > 0 && (
+        <section className="mini-panel" style={{ marginTop: "18px" }}>
+          <div className="mini-panel-heading">
+            <div>
+              <p className="eyebrow">{isAr ? "النشاط الشهري" : "MONTHLY ACTIVITY"}</p>
+              <h3>{isAr ? "حجم تحديثات مكتبتك خلال الأشهر الأخيرة" : "Recent Monthly Activity"}</h3>
+            </div>
+            <BarChart3 size={18} />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${metrics.recentMonths.length}, 1fr)`, gap: "10px", alignItems: "end", minHeight: "110px", paddingTop: "10px" }}>
+            {metrics.recentMonths.map(([month, count]) => {
+              const maxM = Math.max(...metrics.recentMonths.map((m) => m[1]), 1);
+              const pct = Math.max(12, Math.round((count / maxM) * 100));
+              return (
+                <div key={month} style={{ display: "grid", gap: "6px", justifyItems: "center" }}>
+                  <span style={{ fontSize: "0.76rem", fontWeight: 700 }}>{count}</span>
+                  <div style={{ width: "100%", maxWidth: "44px", height: "72px", background: "rgba(255,255,255,0.06)", borderRadius: "8px", display: "flex", alignItems: "flex-end", overflow: "hidden" }}>
+                    <div style={{ width: "100%", height: `${pct}%`, background: "linear-gradient(180deg, var(--accent, #7c5cff), #38bdf8)", borderRadius: "8px" }} />
+                  </div>
+                  <span style={{ fontSize: "0.72rem", opacity: 0.7 }}>{month}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className="content-section" style={{ marginTop: "20px" }}>
         <div className="section-title-row">
           <div>
             <p className="eyebrow"><Award size={13} /> {isAr ? "الإنجازات" : "MILESTONES"}</p>
-            <h2>{isAr ? "شارات المشاهدة" : "Your Badges"}</h2>
+            <h2>{isAr ? "شارات المشاهدة والقراءة" : "Your Badges"}</h2>
           </div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
           {metrics.badges.map((b) => (
             <div
               key={b.id}
@@ -201,7 +267,7 @@ export default function AnalyticsView({ library, lang, onOpenItem, onGoDiscover 
           <div className="section-title-row">
             <div>
               <p className="eyebrow"><Star size={13} /> {isAr ? "الأعلى تقييماً" : "HIGHEST RATED"}</p>
-              <h2>{isAr ? "أفضل ما شاهدت" : "Your Top Picks"}</h2>
+              <h2>{isAr ? "أفضل ما شاهدت وقرأت" : "Your Top Picks"}</h2>
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "10px" }}>
