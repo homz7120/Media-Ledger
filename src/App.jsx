@@ -27,6 +27,7 @@ import {
 } from "./stremioSync.js";
 import { t } from "./i18n.js";
 import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recommendationsAndSearch.js";
+import { buildUserTasteProfile, rankSearchResultsForUser, rankWorthYourWatchlist } from "./tasteProfile.js";
 
 const DEMO_ITEMS = EXTENDED_CATALOG;
 
