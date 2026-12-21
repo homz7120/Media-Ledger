@@ -17,6 +17,9 @@ import PlatformImportModal from "./PlatformImportModal.jsx";
 import OnboardingTour from "./OnboardingTour.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
 import YouTubeView from "./YouTubeView.jsx";
+import ReadingView from "./ReadingView.jsx";
+import MediaNewsView from "./MediaNewsView.jsx";
+import { publicationLabel } from "./readingSources.js";
 import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
@@ -239,6 +242,8 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
   const [watchStatus, setWatchStatus] = useState(entry?.watchStatus || "planned");
   const [userScore, setUserScore] = useState(entry?.userScore || 0);
   const [saving, setSaving] = useState(false);
+  const isReading = ["manga", "comic"].includes(item.mediaType);
+  const [plannedNextRelease, setPlannedNextRelease] = useState(entry?.plannedNextRelease || "");
 
   const statuses = [
     { id: "watching", label: t(lang, "statusWatching") },
@@ -283,11 +288,11 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
 
   const saveEntry = () => {
     setSaving(true);
-    onSave(details, { watchStatus, currentEpisode: Math.max(0, Number(currentEpisode) || 0), userScore, notes: note, totalEpisodes: details.episodes || entry?.totalEpisodes || 0 });
+    onSave(details, { watchStatus, currentEpisode: Math.max(0, Number(currentEpisode) || 0), userScore, notes: note, plannedNextRelease, ...(isReading ? { status: details.status || "unknown" } : {}), totalEpisodes: details.episodes || entry?.totalEpisodes || 0 });
     setTimeout(() => setSaving(false), 250);
   };
 
-  const catText = details?.mediaType === "movie" ? t(lang, "formatFilm") : details?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const catText = isReading ? (details.mediaType === "manga" ? (lang === "ar" ? "مانجا" : "Manga") : (lang === "ar" ? "كوميكس" : "Comics")) : details?.mediaType === "movie" ? t(lang, "formatFilm") : details?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -311,9 +316,10 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
           <div className="detail-section-heading"><div><p className="eyebrow">YOUR TRACKER</p><h3>Keep your place</h3></div><span className="muted-label">{entry ? "Saved in library" : "Not in library yet"}</span></div>
           <div className="tracker-grid">
             <label className="field"><span>Status</span><select value={watchStatus} onChange={(e) => setWatchStatus(e.target.value)}>{statuses.map((status) => <option value={status.id} key={status.id}>{status.label}</option>)}</select></label>
-            <label className="field"><span>Episodes watched</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
+            <label className="field"><span>{isReading ? (lang === "ar" ? "الفصول المقروءة" : "Chapters read") : "Episodes watched"}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
             <label className="field"><span>Your score</span><select value={userScore} onChange={(e) => setUserScore(Number(e.target.value))}><option value="0">Not rated</option>{Array.from({ length: 10 }, (_, i) => <option value={i + 1} key={i + 1}>{i + 1} / 10</option>)}</select></label>
           </div>
+          {isReading && <div className="hub-controls"><span className={`publication-badge ${details.status || "unknown"}`}>{publicationLabel(details.status, lang)}</span><label className="field"><span>{lang === "ar" ? "موعد القراءة التالي (تحدده أنت)" : "Next reading date (your plan)"}</span><input type="date" value={plannedNextRelease} onChange={(e) => setPlannedNextRelease(e.target.value)} /></label></div>}
           <label className="field notes-field"><span>Personal note <small>Private to this browser</small></span><textarea rows="2" maxLength="600" placeholder="Where did you leave off? Any thoughts to remember…" value={note} onChange={(e) => setNote(e.target.value)} /></label>
           <div className="modal-actions"><button className="button button-primary" type="button" disabled={saving} onClick={saveEntry}><Check size={16} /> {entry ? "Save progress" : "Add to my library"}</button>{entry && <button className="button button-quiet danger-text" type="button" onClick={() => onRemove(details)}><Trash2 size={15} /> Remove</button>}{details.mediaType === "tv" && <button className="button button-secondary" type="button" onClick={loadEpisodes}><ListVideo size={16} /> Episode guide</button>}</div>
           {showEpisodes && <div className="episodes-panel">
@@ -331,6 +337,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
 function App() {
   const [lang, setLang] = useState(() => localStorage.getItem("media-ledger-lang") || "ar");
   const [activeNav, setActiveNav] = useState("home");
+  const [newsInitialType, setNewsInitialType] = useState("all");
   const [category, setCategory] = useState("all");
   const [items, setItems] = useState(DEMO_ITEMS);
   const [cloudUser, setCloudUser] = useState(null);
@@ -663,6 +670,8 @@ function App() {
     { id: "discover", label: t(lang, "navDiscover"), icon: Compass },
     { id: "library", label: t(lang, "navLibrary"), icon: Layers3 },
     { id: "analytics", label: lang === "ar" ? "الإحصاءات" : "Analytics", icon: BarChart3 },
+    { id: "reading", label: lang === "ar" ? "مانجا وكوميكس" : "Manga & comics", icon: BookOpen },
+    { id: "news", label: lang === "ar" ? "الأخبار" : "News", icon: Globe },
     { id: "youtube", label: lang === "ar" ? "يوتيوب" : "YouTube", icon: Youtube },
     { id: "schedule", label: t(lang, "navSchedule"), icon: CalendarDays }
   ], [lang]);
@@ -787,7 +796,7 @@ function App() {
         setLang(nextLang);
         logs.push(nextLang === "ar" ? "تم تحويل لغة البرنامج إلى العربية" : "Language switched to English");
       } else if (action.type === "NAVIGATE") {
-        if (["home", "discover", "library", "schedule"].includes(action.view)) {
+        if (["home", "discover", "library", "schedule", "reading", "news"].includes(action.view)) {
           setActiveNav(action.view);
           logs.push(`Navigated to ${action.view}`);
         }
@@ -950,7 +959,7 @@ function App() {
     return [...personalPremieres, ...matchedSchedule].slice(0, 5);
   }, [schedule, personalPremieres, library]);
   const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || DEMO_ITEMS[0], [items]);
-  const goTo = (view) => { setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
+  const goTo = (view) => { if (view === "news") setNewsInitialType("all"); setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
   const onSearch = (event) => { event.preventDefault(); executeSearch(query); };
 
   const exportLibrary = () => {
@@ -1470,6 +1479,8 @@ function App() {
             />
           )}
 
+          {activeNav === "reading" && <ReadingView lang={lang} library={library} onOpen={setSelected} onNews={() => { setNewsInitialType("manga"); setActiveNav("news"); }} />}
+          {activeNav === "news" && <MediaNewsView key={newsInitialType} lang={lang} library={library} initialType={newsInitialType} />}
           {activeNav === "youtube" && (
             <YouTubeView lang={lang} library={library} />
           )}

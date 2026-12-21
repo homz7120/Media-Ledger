@@ -128,3 +128,21 @@ npm run build
 ```
 
 The regression suite covers cloud outages, account storage isolation, load-before-save behavior, save retries and ordering, and episode progress across seasons. Episode guides use cumulative normal-episode numbers; specials are excluded from the progress counter.
+
+## Manga, comics, releases, and news
+
+The **Manga & comics** reading room supports Arabic/English editions, title search, and publication-status filters (ongoing, finished, hiatus, cancelled, unknown). Publication status is separate from your personal tracking status. MangaDex supplies the catalog; English queries fall back to Jikan when needed. Comics metadata comes from Open Library, which does not provide reliable serial publication status or chapter totals, so these remain unknown.
+
+**Releases & my schedule** shows dated MangaDex chapter publications and public RSS site updates from 3asq and Batcave. These are already published releases, not predictions. Set a personal next-reading date in a saved title's details. These dates are labeled as your own plan, not official publisher dates.
+
+**News** combines Deadline, Anime News Network, and The Beat with filters for all media, movies and series together, anime and manga together, movies, series, manga, anime, and comics. Manga comeback coverage is identified from article headlines and linked to the original report; it is not a guarantee of a release date. “My library titles only” matches saved title names, so alternate-language names may miss some articles. Article language remains the original source language. Feeds cache for 10 minutes; reading requests cache for one minute. Each news source can fail independently, with visible availability feedback.
+
+The reader directory includes Weeb Central, Comix's supplied domain-update page, 3asq, Batcave, MANGA Plus, and WEBTOON. 3asq and Batcave use public feeds; the other reader sites are external links, not undocumented API integrations. The app does not host chapters or require credentials for those readers.
+
+| Endpoint | Parameters |
+| --- | --- |
+| `GET /api/reading` | `type=manga\|comic`, `language=ar\|en`, `status=all\|ongoing\|finished\|hiatus\|cancelled\|unknown`, `q` |
+| `GET /api/reading/releases` | `language=ar\|en`, `source=mangadex\|3asq\|batcave` |
+| `GET /api/news` | `type=all\|screen\|anime-manga\|movie\|tv\|anime\|manga\|comic`, `comeback=true\|false` |
+
+If your deployment requires an outbound proxy, configure Node's HTTP client to honor that proxy. On Node 24+ environments supporting it, `NODE_USE_ENV_PROXY=1` honors inherited proxy variables; ordinary deployments do not need this flag.
