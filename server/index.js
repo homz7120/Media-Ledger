@@ -15,6 +15,7 @@ import {
   writeMediaLedger
 } from "./cloudAuth.js";
 import {
+  enrichStremioAnimeTypes,
   extractStremioWatchedItems,
   fetchStremioWatchedLibrary,
   loginStremio
@@ -209,13 +210,133 @@ async function jikanTop() {
   return (result.data || []).map(normaliseJikan);
 }
 
+async function searchAniList(query) {
+  const gql = `query ($search: String) {
+    Page(page: 1, perPage: 12) {
+      media(search: $search, type: ANIME, sort: POPULARITY_DESC) {
+        id title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage averageScore episodes seasonYear genres
+        description(asHtml: false)
+      }
+    }
+  }`;
+  const res = await fetch("https://graphql.anilist.co", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ query: gql, variables: { search: query } })
+  });
+  if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
+  const data = await res.json();
+  return (data?.data?.Page?.media || []).map((m) => ({
+    id: `anilist:${m.id}`,
+    source: "anilist",
+    mediaType: "anime",
+    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+    originalTitle: m.title?.romaji || m.title?.native || "",
+    year: m.seasonYear || "",
+    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    episodes: Number(m.episodes || 0) || null
+  }));
+}
+
+async function anilistTrending() {
+  const gql = `query {
+    Page(page: 1, perPage: 16) {
+      media(type: ANIME, sort: TRENDING_DESC) {
+        id title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage averageScore episodes seasonYear genres
+        description(asHtml: false)
+      }
+    }
+  }`;
+  const res = await fetch("https://graphql.anilist.co", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ query: gql })
+  });
+  if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
+  const data = await res.json();
+  return (data?.data?.Page?.media || []).map((m) => ({
+    id: `anilist:${m.id}`,
+    source: "anilist",
+    mediaType: "anime",
+    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+    originalTitle: m.title?.romaji || m.title?.native || "",
+    year: m.seasonYear || "",
+    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    episodes: Number(m.episodes || 0) || null
+  }));
+}
+
+async function searchIMDb(query, type = "all") {
+  const cleaned = String(query || "").trim().toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
+  const first = cleaned[0] || "a";
+  const url = `https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(first)}/${encodeURIComponent(query)}.json`;
+  const data = await getJson(url);
+  const rows = Array.isArray(data?.d) ? data.d : [];
+  return rows
+    .filter((r) => r?.id && String(r.id).startsWith("tt") && r.l)
+    .map((r) => {
+      const qid = String(r.qid || r.q || "").toLowerCase();
+      const mediaType = qid.includes("tv") || qid.includes("series") ? "tv" : "movie";
+      return {
+        id: `imdb:${r.id}`,
+        source: "imdb",
+        mediaType,
+        title: r.l,
+        originalTitle: r.l,
+        year: r.y ? String(r.y) : "",
+        rating: 0,
+        poster: r.i?.imageUrl || "",
+        backdrop: r.i?.imageUrl || "",
+        overview: r.s ? `Cast: ${r.s}` : "",
+        genres: [],
+        episodes: mediaType === "movie" ? 1 : null
+      };
+    })
+    .filter((item) => type === "all" || item.mediaType === type)
+    .slice(0, 12);
+}
+
+async function searchKitsu(query) {
+  const url = `https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(query)}&page[limit]=8`;
+  const data = await getJson(url);
+  return (data?.data || []).map((entry) => {
+    const a = entry.attributes || {};
+    return {
+      id: `kitsu:${entry.id}`,
+      source: "kitsu",
+      mediaType: "anime",
+      title: a.canonicalTitle || a.titles?.en || a.titles?.en_jp || "Unknown",
+      originalTitle: a.titles?.ja_jp || a.titles?.en_jp || "",
+      year: a.startDate ? String(a.startDate).slice(0, 4) : "",
+      rating: a.averageRating ? Number((Number(a.averageRating) / 10).toFixed(1)) : 0,
+      poster: a.posterImage?.large || a.posterImage?.medium || "",
+      backdrop: a.coverImage?.large || a.posterImage?.large || "",
+      overview: String(a.synopsis || "").slice(0, 420),
+      genres: [],
+      episodes: Number(a.episodeCount || 0) || null
+    };
+  });
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     tmdbConfigured: hasTMDB,
     geminiConfigured: Boolean(GEMINI_API_KEY),
-    providers: { tvmaze: true, jikan: true, tmdb: hasTMDB },
-    appVersion: "2.1.0"
+    providers: { tvmaze: true, jikan: true, anilist: true, imdb: true, kitsu: true, tmdb: hasTMDB },
+    appVersion: "2.2.0"
   });
 });
 
@@ -224,13 +345,14 @@ app.get("/api/discover", async (req, res) => {
   const tasks = [];
 
   if (type === "all" || type === "movie") {
-    tasks.push(safeProvider("tmdb-movies", type === "movie" ? tmdbTrending("movie") : tmdbTrending("movie")));
+    tasks.push(safeProvider("tmdb-movies", tmdbTrending("movie")));
   }
   if (type === "all" || type === "tv") {
     tasks.push(safeProvider("tmdb-tv", tmdbTrending("tv")));
     tasks.push(safeProvider("tvmaze", tvmazePopular()));
   }
   if (type === "all" || type === "anime") {
+    tasks.push(safeProvider("anilist", anilistTrending()));
     tasks.push(safeProvider("jikan", jikanTop()));
   }
 
@@ -258,12 +380,11 @@ app.get("/api/search", async (req, res) => {
   const localMatches = searchMediaItems(EXTENDED_CATALOG, query, type);
   const tasks = [];
   if (type === "all" || type === "movie" || type === "tv") {
+    tasks.push(safeProvider("imdb", searchIMDb(query, type)));
     if (hasTMDB) {
       const tmdbType = type === "movie" ? "movie" : type === "tv" ? "tv" : "multi";
       tasks.push(safeProvider("tmdb", tmdb(`/search/${tmdbType}`, { query, include_adult: false, language: "en-US", page: 1 })
         .then((result) => (result.results || []).filter((item) => item.media_type !== "person").map((item) => normaliseTMDB(item, tmdbType === "movie" ? "movie" : "tv")))));
-    } else {
-      tasks.push(Promise.resolve({ label: "catalog-movies", items: localMatches.filter((x) => x.mediaType === "movie"), error: null }));
     }
   }
 
@@ -272,8 +393,10 @@ app.get("/api/search", async (req, res) => {
       .then((result) => (result || []).map((entry) => normaliseTVMaze(entry.show)))));
   }
   if (type === "all" || type === "anime") {
+    tasks.push(safeProvider("anilist", searchAniList(query)));
     tasks.push(safeProvider("jikan", getJson(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&limit=12&sfw=true`)
       .then((result) => (result.data || []).map(normaliseJikan))));
+    tasks.push(safeProvider("kitsu", searchKitsu(query)));
   }
 
   const results = await Promise.all(tasks);
@@ -787,14 +910,14 @@ app.post("/api/stremio/login", async (req, res) => {
 app.post("/api/stremio/library", async (req, res) => {
   try {
     if (Array.isArray(req.body?.rawLibrary)) {
-      const items = extractStremioWatchedItems(req.body.rawLibrary);
+      const items = await enrichStremioAnimeTypes(extractStremioWatchedItems(req.body.rawLibrary));
       return res.json({ items, syncedAt: new Date().toISOString() });
     }
     const authKey = typeof req.body?.authKey === "string" ? req.body.authKey.trim() : "";
     if (!authKey || authKey.length < 10) {
       return res.status(400).json({ error: "مفتاح جلسة Stremio غير صالح." });
     }
-    const items = await fetchStremioWatchedLibrary(authKey);
+    const items = await enrichStremioAnimeTypes(await fetchStremioWatchedLibrary(authKey));
     res.json({ items, syncedAt: new Date().toISOString() });
   } catch (err) {
     res.status(502).json({ error: err?.message || "تعذر جلب مكتبة Stremio." });

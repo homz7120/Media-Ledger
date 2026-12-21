@@ -38,8 +38,19 @@ export function parseStremioWatchedBitfield(watched) {
   }
 }
 
+function parseEpisodeFromVideoId(videoId) {
+  if (typeof videoId !== "string" || !videoId.trim()) return 0;
+  const parts = videoId.trim().split(":");
+  if (parts.length >= 3) {
+    const ep = Number(parts[parts.length - 1]);
+    if (Number.isFinite(ep) && ep > 0 && ep < 5000) return Math.floor(ep);
+  }
+  return 0;
+}
+
 /**
- * استخراج كل الأعمال المعلّمة بـ صح ✓ (أفلام، مسلسلات، أنمي) من مكتبة Stremio الخام.
+ * استخراج كل الأعمال التي فتحها أو شاهدها المستخدم (أفلام، مسلسلات، أنمي) من Stremio،
+ * حتى لو لم يُضفها للمكتبة (temp/removed) أو شاهد جزءاً فقط من الحلقة بدون علامة صح.
  */
 export function extractStremioWatchedItems(rawLibrary) {
   if (!Array.isArray(rawLibrary)) return [];
@@ -47,7 +58,6 @@ export function extractStremioWatchedItems(rawLibrary) {
 
   for (const entry of rawLibrary) {
     if (!entry || typeof entry !== "object") continue;
-    if (entry.removed === true) continue;
     const name = typeof entry.name === "string" ? entry.name.trim() : "";
     const id = typeof entry._id === "string" ? entry._id.trim() : "";
     if (!name || !id) continue;
@@ -56,7 +66,7 @@ export function extractStremioWatchedItems(rawLibrary) {
     const state = entry.state && typeof entry.state === "object" ? entry.state : {};
 
     let watchedCount = 0;
-    let lastVideoId = typeof state.video_id === "string" ? state.video_id : null;
+    let lastVideoId = typeof state.video_id === "string" && state.video_id.trim() ? state.video_id.trim() : null;
 
     if (typeof state.watched === "string" && state.watched.trim()) {
       const parsed = parseStremioWatchedBitfield(state.watched);
@@ -64,13 +74,24 @@ export function extractStremioWatchedItems(rawLibrary) {
       if (parsed.lastVideoId) lastVideoId = parsed.lastVideoId;
     }
 
-    if (watchedCount === 0) {
-      const flagged = Number(state.flaggedWatched) > 0 || state.flaggedWatched === true;
-      const times = Number(state.timesWatched) > 0;
-      if (flagged || times) watchedCount = 1;
-    }
+    const flagged = Number(state.flaggedWatched) > 0 || state.flaggedWatched === true;
+    const times = Number(state.timesWatched) > 0;
+    const timeOffset = Number(state.timeOffset) > 0;
+    const hasVideoOpened = Boolean(lastVideoId);
+    const hasLastWatched = typeof state.lastWatched === "string" && Boolean(state.lastWatched.trim());
+    const stateEp = Number(state.episode) > 0 ? Math.floor(Number(state.episode)) : 0;
+    const videoEp = parseEpisodeFromVideoId(lastVideoId);
 
-    if (watchedCount <= 0) continue;
+    const anyWatchActivity =
+      watchedCount > 0 || flagged || times || timeOffset || hasVideoOpened || hasLastWatched || stateEp > 0;
+
+    if (!anyWatchActivity) continue;
+
+    if (type === "movie") {
+      watchedCount = Math.max(watchedCount, 1);
+    } else {
+      watchedCount = Math.max(watchedCount, videoEp, stateEp, 1);
+    }
 
     results.push({
       id,
@@ -78,7 +99,7 @@ export function extractStremioWatchedItems(rawLibrary) {
       type,
       poster: typeof entry.poster === "string" && entry.poster.trim() ? entry.poster.trim() : null,
       watchedCount,
-      lastWatched: typeof state.lastWatched === "string" ? state.lastWatched : null,
+      lastWatched: hasLastWatched ? state.lastWatched : null,
       lastVideoId
     });
   }
@@ -90,6 +111,76 @@ export function extractStremioWatchedItems(rawLibrary) {
   });
 
   return results;
+}
+
+const animeCheckCache = new Map();
+
+function normTitle(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
+}
+
+async function checkIsAnimeOnAniList(title) {
+  const key = normTitle(title);
+  if (!key) return { isAnime: false, poster: null };
+  if (animeCheckCache.has(key)) return animeCheckCache.get(key);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const gql = `query ($search: String) {
+      Media(search: $search, type: ANIME) {
+        title { romaji english native }
+        synonyms
+        coverImage { large }
+      }
+    }`;
+    const res = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: gql, variables: { search: title } }),
+      signal: controller.signal
+    });
+    if (!res.ok) return { isAnime: false, poster: null };
+    const data = await res.json();
+    const m = data?.data?.Media;
+    if (!m) {
+      const out = { isAnime: false, poster: null };
+      animeCheckCache.set(key, out);
+      return out;
+    }
+    const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])]
+      .filter(Boolean)
+      .map(normTitle);
+    const matched = candidates.some((c) => c === key || (key.length >= 5 && (c.includes(key) || key.includes(c))));
+    const out = { isAnime: matched, poster: matched ? (m.coverImage?.large || null) : null };
+    animeCheckCache.set(key, out);
+    return out;
+  } catch {
+    return { isAnime: false, poster: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function enrichStremioAnimeTypes(items) {
+  if (!Array.isArray(items) || items.length === 0) return items;
+  let checked = 0;
+  for (const item of items) {
+    if (item.type === "anime") continue;
+    const idLower = String(item.id || "").toLowerCase();
+    if (idLower.startsWith("kitsu:") || idLower.startsWith("mal:") || idLower.startsWith("anilist:")) {
+      item.type = "anime";
+      continue;
+    }
+    if (checked >= 25) break;
+    checked++;
+    const hit = await checkIsAnimeOnAniList(item.name);
+    if (hit.isAnime) {
+      item.type = "anime";
+      if (!item.poster && hit.poster) item.poster = hit.poster;
+    }
+  }
+  return items;
 }
 
 async function postStremio(endpoint, payload) {
