@@ -560,6 +560,7 @@ function App() {
   const [libraryGenre, setLibraryGenre] = useState("all");
   const [liveRecs, setLiveRecs] = useState([]);
   const [personalPremieres, setPersonalPremieres] = useState([]);
+  const [upcomingMode, setUpcomingMode] = useState("watching");
 
   const updatePrefs = useCallback((patch) => {
     setPrefs((prev) => {
@@ -954,18 +955,37 @@ function App() {
   }), [library]);
 
   const upcoming = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
     const watchingTitles = new Set(
       library
         .filter((x) => x.watchStatus === "watching" || x.watchStatus === "planned")
         .map((x) => String(x.title || "").toLowerCase().trim())
     );
-    const matchedSchedule = schedule.filter(
-      (item) =>
-        item.date >= new Date().toISOString().slice(0, 10) &&
-        watchingTitles.has(String(item.title || "").toLowerCase().trim())
-    );
-    return [...personalPremieres, ...matchedSchedule].slice(0, 5);
-  }, [schedule, personalPremieres, library]);
+    const rawPool =
+      upcomingMode === "all"
+        ? [...personalPremieres, ...schedule]
+        : [
+            ...personalPremieres,
+            ...schedule.filter((item) =>
+              watchingTitles.has(String(item.title || "").toLowerCase().trim())
+            )
+          ];
+
+    const seen = new Set();
+    return rawPool
+      .filter((item) => {
+        if (!item?.date || item.date < today) return false;
+        const key = `${String(item.title || "").toLowerCase().trim()}|${item.date}|${item.episodeTitle || ""}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.airingAt && b.airingAt) return a.airingAt - b.airingAt;
+        return String(a.date).localeCompare(String(b.date));
+      })
+      .slice(0, 5);
+  }, [schedule, personalPremieres, library, upcomingMode]);
   const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || DEMO_ITEMS[0], [items]);
   const goTo = (view) => { if (view === "news") setNewsInitialType("all"); setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
   const onSearch = (event) => { event.preventDefault(); executeSearch(query); };
@@ -1372,14 +1392,42 @@ function App() {
                 ))}
               </div>
               <div className="mini-panel">
-                <div className="mini-panel-heading"><div><p className="eyebrow">DON'T MISS A PREMIERE</p><h3>{t(lang, "comingUp")}</h3></div><CalendarClock size={18} /></div>
-                {upcoming.length ? upcoming.slice(0, 3).map((episode, idx) => (
+                <div className="mini-panel-heading">
+                  <div>
+                    <p className="eyebrow">DON'T MISS A PREMIERE</p>
+                    <h3>{t(lang, "comingUp")}</h3>
+                  </div>
+                  <CalendarClock size={18} />
+                </div>
+                <div style={{ display: "flex", gap: "6px", marginBottom: "10px" }}>
+                  <button
+                    type="button"
+                    className={upcomingMode === "watching" ? "rec-pill active" : "rec-pill"}
+                    onClick={() => setUpcomingMode("watching")}
+                  >
+                    {lang === "ar" ? "الأشياء التي أتابعها" : "My Watching"}
+                  </button>
+                  <button
+                    type="button"
+                    className={upcomingMode === "all" ? "rec-pill active" : "rec-pill"}
+                    onClick={() => setUpcomingMode("all")}
+                  >
+                    {lang === "ar" ? "الكل بشكل عام" : "All Releases"}
+                  </button>
+                </div>
+                {upcoming.length ? upcoming.map((episode, idx) => (
                   <button className="upcoming-row" type="button" key={episode.id ? `${episode.id}-${idx}` : idx} onClick={() => { goTo("schedule"); }}>
-                    <span className="upcoming-date"><b>{new Date(`${episode.date}T12:00:00`).getDate()}</b><small>{new Date(`${episode.date}T12:00:00`).toLocaleDateString(undefined, { month: "short" })}</small></span>
+                    <span className="upcoming-date"><b>{new Date(`${episode.date}T12:00:00`).getDate()}</b><small>{new Date(`${episode.date}T12:00:00`).toLocaleDateString(lang === "ar" ? "ar-SA" : undefined, { month: "short" })}</small></span>
                     <span className="upcoming-name"><b>{episode.title}</b><small>{episode.episodeTitle}</small></span>
                     <ChevronRight size={15} />
                   </button>
-                )) : <div className="mini-empty">Open the calendar to see upcoming episode dates.</div>}
+                )) : (
+                  <div className="mini-empty">
+                    {upcomingMode === "watching"
+                      ? (lang === "ar" ? "لا توجد حلقات قريبة للأعمال التي تتابعها حالياً." : "No upcoming episodes for titles you are currently watching.")
+                      : (lang === "ar" ? "افتح التقويم لعرض مواعيد الإصدارات القادمة." : "Open the calendar to see upcoming episode dates.")}
+                  </div>
+                )}
                 <button className="text-action mini-link" type="button" onClick={() => goTo("schedule")}>{t(lang, "openCalendar")} <ArrowUpRight size={14} /></button>
               </div>
             </section>
