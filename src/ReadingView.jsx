@@ -2,6 +2,14 @@ import React, { useEffect, useState } from "react";
 import { BookOpen, ExternalLink, Search, RotateCcw } from "lucide-react";
 import { READING_SOURCES, PUBLICATION_LABELS, publicationLabel } from "./readingSources.js";
 
+function ReadingCover({ item, ar }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [item.poster]);
+  return item.poster && !failed
+    ? <img src={item.poster} alt={item.title} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    : <span className="reading-cover-placeholder" aria-label={ar ? `غلاف غير متاح: ${item.title}` : `Cover unavailable: ${item.title}`}><BookOpen size={36} /></span>;
+}
+
 export default function ReadingView({ lang, library, onOpen, onNews }) {
   const ar = lang === "ar";
   const [tab, setTab] = useState("catalog");
@@ -53,7 +61,7 @@ export default function ReadingView({ lang, library, onOpen, onNews }) {
         {!data?.items?.length && <p className="hub-empty">{ar ? "لا توجد نتائج مطابقة لهذه اللغة والفلاتر." : "No results match this language and filters."}</p>}
         {tab === "catalog" ? <div className="reading-grid">{(data?.items || []).map((item) => <article className="reading-card" key={item.id}>
           <button type="button" className="reading-open" onClick={() => onOpen(item)}>
-            {item.poster ? <img src={item.poster} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <span className="reading-cover-placeholder"><BookOpen size={36} /></span>}
+            <ReadingCover item={item} ar={ar} />
             <h2>{item.title}</h2>
           </button><span className={`publication-badge ${item.status}`}>{publicationLabel(item.status, lang)}</span>
           <p>{String(item.overview || "").replace(/<[^>]*>/g, " ").slice(0, 140)}</p>

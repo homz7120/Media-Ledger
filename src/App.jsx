@@ -65,14 +65,25 @@ async function api(path, options = {}) {
 
 function Poster({ item, className = "", onClick, compact = false, lang = "en" }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [item?.poster]);
   const title = item?.title || "Unknown title";
   const first = title.slice(0, 1).toUpperCase();
-  const catText = item?.mediaType === "movie" ? t(lang, "formatFilm") : item?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const catText =
+    item?.mediaType === "movie"
+      ? t(lang, "formatFilm")
+      : item?.mediaType === "anime"
+        ? t(lang, "formatAnime")
+        : item?.mediaType === "manga"
+          ? (lang === "ar" ? "مانجا" : "Manga")
+          : item?.mediaType === "comic"
+            ? (lang === "ar" ? "كوميكس" : "Comic")
+            : t(lang, "formatSeries");
+  const FallbackIcon = item?.mediaType === "manga" || item?.mediaType === "comic" ? BookOpen : Clapperboard;
   return (
     <button className={`poster ${compact ? "poster-compact" : ""} ${className}`} onClick={onClick} aria-label={`Open ${title}`} type="button">
-      {!failed && item?.poster ? <img src={item.poster} alt="" loading="lazy" onError={() => setFailed(true)} /> : (
+      {!failed && item?.poster ? <img src={item.poster} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : (
         <span className={`poster-fallback poster-${item?.mediaType || "tv"}`}>
-          <Clapperboard size={30} strokeWidth={1.1} />
+          <FallbackIcon size={30} strokeWidth={1.1} />
           <b>{first}</b>
           <small>{catText}</small>
         </span>
@@ -298,7 +309,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="detail-modal" role="dialog" aria-modal="true" aria-label={details.title}>
         <button type="button" className="icon-button modal-close" aria-label="Close details" onClick={onClose}><X size={19} /></button>
-        <div className="detail-backdrop" style={{ backgroundImage: details.backdrop ? `linear-gradient(90deg, #11131af2, #11131a9c), url("${details.backdrop}")` : undefined }}>
+        <div className="detail-backdrop" style={{ backgroundImage: (details.backdrop || details.poster) ? `linear-gradient(90deg, #11131af2, #11131a9c), url("${details.backdrop || details.poster}")` : undefined }}>
           <div className="detail-heading">
             <div className="detail-poster"><Poster item={details} lang={lang} /></div>
             <div className="detail-copy">
@@ -1295,7 +1306,7 @@ function App() {
               <div className="date-chip"><CalendarDays size={15} />{new Date().toLocaleDateString(lang === "ar" ? "ar-SA" : undefined, { weekday: "short", month: "short", day: "numeric" })}</div>
             </div>
 
-            <section className="hero-banner" style={{ backgroundImage: heroItem.backdrop ? `linear-gradient(90deg, rgba(14,16,23,.98) 0%, rgba(14,16,23,.9) 38%, rgba(14,16,23,.30) 100%), url("${heroItem.backdrop}")` : undefined }}>
+            <section className="hero-banner" style={{ backgroundImage: (heroItem.backdrop || heroItem.poster) ? `linear-gradient(90deg, rgba(14,16,23,.98) 0%, rgba(14,16,23,.9) 38%, rgba(14,16,23,.30) 100%), url("${heroItem.backdrop || heroItem.poster}")` : undefined }}>
               <div className="hero-decoration"><span /><span /><span /></div>
               <div className="hero-copy">
                 <span className="hero-tag"><Flame size={13} /> {t(lang, "heroTag")}</span>

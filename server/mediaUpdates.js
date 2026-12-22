@@ -169,7 +169,7 @@ export function normalizeManga(m, language = "en") {
   const lastChapter = Number(a.lastChapter);
   return { id: `mangadex:${m.id}`, sourceId: m.id, source: "mangadex", mediaType: "manga", title,
     originalTitle: a.title?.ja || "", year: String(a.year || ""),
-    poster: filename ? `https://uploads.mangadex.org/covers/${m.id}/${filename}.256.jpg` : "",
+    poster: filename ? `https://uploads.mangadex.org/covers/${m.id}/${filename}.512.jpg` : "",
     overview: a.description?.[language] || a.description?.en || "", genres: (a.tags || []).map((t) => t.attributes?.name?.en).filter(Boolean),
     status: publicationStatus(a.status), episodes: a.status === "completed" && lastChapter > 0 ? lastChapter : null,
     url: `https://mangadex.org/title/${m.id}`, translatedLanguages: a.availableTranslatedLanguages || [] };
@@ -180,7 +180,7 @@ export async function getReadingCatalog({ type = "manga", language = "en", statu
     if (language === "ar") query.set("language", "ara");
     const data = await fetchResource(`https://openlibrary.org/search.json?${query}`);
     return { source: "Open Library", items: (data.docs || []).map((d) => ({ id: `comic:${d.key.replace(/\//g, "_")}`, title: d.title, mediaType: "comic", status: "unknown", episodes: null,
-      year: String(d.first_publish_year || ""), poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : "", overview: (d.author_name || []).join(", "), url: `https://openlibrary.org${d.key}` })) };
+      year: String(d.first_publish_year || ""), poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "", overview: (d.author_name || []).join(", "), url: `https://openlibrary.org${d.key}` })) };
   }
   const query = new URLSearchParams({ limit: "24", "includes[]": "cover_art", "contentRating[]": "safe", "order[followedCount]": "desc", "availableTranslatedLanguage[]": language });
   query.append("contentRating[]", "suggestive");
