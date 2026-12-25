@@ -29,6 +29,17 @@ import { EXTENDED_CATALOG, searchMediaItems } from "../src/recommendationsAndSea
 import { parseLocalAICommand } from "../src/aiController.js";
 
 import { getNews, selectNews, getReadingCatalog, getChapterReleases, getReaderUpdates } from "./mediaUpdates.js";
+import {
+  defaultMetadataCache,
+  fetchOMDbMetadata,
+  jikanFetch,
+  normalizeJikanAnime,
+  normalizeJikanManga,
+  pickBestTitleMatch,
+  resolveExternalMetadata,
+  searchComicVineVolumes
+} from "./externalMetadata.js";
+import { buildFallbackGeneratedSummary, cleanSynopsisText } from "../src/mediaDetails.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -37,6 +48,8 @@ const rootDir = path.resolve(__dirname, "..");
 const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim();
 const TMDB_ACCESS_TOKEN = process.env.TMDB_ACCESS_TOKEN?.trim();
 const hasTMDB = Boolean(TMDB_API_KEY || TMDB_ACCESS_TOKEN);
+const OMDB_API_KEY = process.env.OMDB_API_KEY?.trim() || "";
+const COMICVINE_API_KEY = process.env.COMICVINE_API_KEY?.trim() || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash").replace(/^models\//, "");
 
@@ -134,6 +147,8 @@ function normaliseTMDB(item, fallbackType = "tv") {
   const mediaType = item.media_type === "person" ? fallbackType : (item.media_type || fallbackType);
   const id = String(item.id);
   const image = (path, size = "w500") => path ? `https://image.tmdb.org/t/p/${size}${path}` : null;
+  const vote = Number(item.vote_average);
+  const tmdbRating = Number.isFinite(vote) && vote > 0 ? Number(vote.toFixed(1)) : null;
   return {
     id: `tmdb-${mediaType}-${id}`,
     sourceId: id,
@@ -143,10 +158,12 @@ function normaliseTMDB(item, fallbackType = "tv") {
     originalTitle: item.original_title || item.original_name || "",
     year: (item.release_date || item.first_air_date || "").slice(0, 4),
     date: item.release_date || item.first_air_date || null,
-    overview: item.overview || "",
+    overview: cleanSynopsisText(item.overview || ""),
     poster: image(item.poster_path),
     backdrop: image(item.backdrop_path, "w1280"),
-    rating: Number(item.vote_average || 0),
+    rating: tmdbRating,
+    tmdbRating,
+    ratingSource: tmdbRating ? "TMDB" : "",
     voteCount: Number(item.vote_count || 0),
     genres: Array.isArray(item.genre_ids) ? item.genre_ids : (item.genres || []).map((g) => g.name),
     url: `https://www.themoviedb.org/${mediaType}/${id}`,
@@ -161,6 +178,8 @@ function normaliseTMDB(item, fallbackType = "tv") {
 function normaliseTVMaze(show) {
   if (!show) return null;
   const image = show.image?.original || show.image?.medium || null;
+  const avg = Number(show.rating?.average);
+  const score = Number.isFinite(avg) && avg > 0 ? Number(avg.toFixed(1)) : null;
   return {
     id: `tvmaze-${show.id}`,
     sourceId: String(show.id),
@@ -173,7 +192,8 @@ function normaliseTVMaze(show) {
     overview: stripHtml(show.summary || ""),
     poster: image,
     backdrop: image,
-    rating: Number(show.rating?.average || 0),
+    rating: score,
+    ratingSource: score ? "TVmaze" : "",
     voteCount: 0,
     genres: show.genres || [],
     url: show.url || `https://www.tvmaze.com/shows/${show.id}`,
@@ -187,30 +207,7 @@ function normaliseTVMaze(show) {
 }
 
 function normaliseJikan(anime) {
-  if (!anime) return null;
-  const image = anime.images?.webp?.large_image_url || anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || null;
-  return {
-    id: `jikan-${anime.mal_id}`,
-    sourceId: String(anime.mal_id),
-    provider: "jikan",
-    mediaType: "anime",
-    title: anime.title_english || anime.title || "Untitled anime",
-    originalTitle: anime.title_japanese || "",
-    year: String(anime.year || anime.aired?.prop?.from?.year || ""),
-    date: anime.aired?.from || null,
-    overview: anime.synopsis || "",
-    poster: image,
-    backdrop: null,
-    rating: Number(anime.score || 0),
-    voteCount: Number(anime.scored_by || 0),
-    genres: (anime.genres || []).map((genre) => genre.name),
-    url: anime.url || `https://myanimelist.net/anime/${anime.mal_id}`,
-    status: anime.status || "",
-    runtime: anime.duration || "",
-    seasons: null,
-    episodes: anime.episodes ?? null,
-    network: anime.studios?.map((studio) => studio.name).join(", ") || ""
-  };
+  return normalizeJikanAnime(anime);
 }
 
 const uniqueItems = (items) => {
@@ -246,8 +243,13 @@ async function tvmazePopular() {
 }
 
 async function jikanTop() {
-  const result = await getJson("https://api.jikan.moe/v4/top/anime?filter=airing&limit=18");
+  const result = await jikanFetch("/top/anime?filter=airing&limit=18");
   return (result.data || []).map(normaliseJikan);
+}
+
+async function jikanTopManga() {
+  const result = await jikanFetch("/top/manga?limit=16&sfw=true");
+  return (result.data || []).map(normalizeJikanManga).filter(Boolean);
 }
 
 async function searchAniList(query) {
@@ -268,20 +270,24 @@ async function searchAniList(query) {
   });
   if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
   const data = await res.json();
-  return (data?.data?.Page?.media || []).map((m) => ({
-    id: `anilist:${m.id}`,
-    source: "anilist",
-    mediaType: "anime",
-    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
-    originalTitle: m.title?.romaji || m.title?.native || "",
-    year: m.seasonYear || "",
-    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
-    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
-    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
-    episodes: Number(m.episodes || 0) || null
-  }));
+  return (data?.data?.Page?.media || []).map((m) => {
+    const rating = m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null;
+    return {
+      id: `anilist:${m.id}`,
+      source: "anilist",
+      mediaType: "anime",
+      title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+      originalTitle: m.title?.romaji || m.title?.native || "",
+      year: m.seasonYear || "",
+      rating,
+      ratingSource: rating ? "AL" : "",
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+      backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+      overview: cleanSynopsisText(m.description || "").slice(0, 420),
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      episodes: Number(m.episodes || 0) || null
+    };
+  });
 }
 
 async function anilistTrending() {
@@ -302,20 +308,24 @@ async function anilistTrending() {
   });
   if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
   const data = await res.json();
-  return (data?.data?.Page?.media || []).map((m) => ({
-    id: `anilist:${m.id}`,
-    source: "anilist",
-    mediaType: "anime",
-    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
-    originalTitle: m.title?.romaji || m.title?.native || "",
-    year: m.seasonYear || "",
-    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
-    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
-    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
-    episodes: Number(m.episodes || 0) || null
-  }));
+  return (data?.data?.Page?.media || []).map((m) => {
+    const rating = m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null;
+    return {
+      id: `anilist:${m.id}`,
+      source: "anilist",
+      mediaType: "anime",
+      title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+      originalTitle: m.title?.romaji || m.title?.native || "",
+      year: m.seasonYear || "",
+      rating,
+      ratingSource: rating ? "AL" : "",
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+      backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+      overview: cleanSynopsisText(m.description || "").slice(0, 420),
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      episodes: Number(m.episodes || 0) || null
+    };
+  });
 }
 
 async function searchIMDb(query, type = "all") {
@@ -324,19 +334,21 @@ async function searchIMDb(query, type = "all") {
   const url = `https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(first)}/${encodeURIComponent(query)}.json`;
   const data = await getJson(url);
   const rows = Array.isArray(data?.d) ? data.d : [];
-  return rows
+  const baseItems = rows
     .filter((r) => r?.id && String(r.id).startsWith("tt") && r.l)
     .map((r) => {
       const qid = String(r.qid || r.q || "").toLowerCase();
       const mediaType = qid.includes("tv") || qid.includes("series") ? "tv" : "movie";
       return {
         id: `imdb:${r.id}`,
+        imdbId: r.id,
         source: "imdb",
         mediaType,
         title: r.l,
         originalTitle: r.l,
         year: r.y ? String(r.y) : "",
-        rating: 0,
+        rating: null,
+        ratingSource: "",
         poster: r.i?.imageUrl || "",
         backdrop: r.i?.imageUrl || "",
         overview: r.s ? `Cast: ${r.s}` : "",
@@ -346,6 +358,28 @@ async function searchIMDb(query, type = "all") {
     })
     .filter((item) => type === "all" || item.mediaType === type)
     .slice(0, 12);
+
+  if (OMDB_API_KEY && baseItems.length) {
+    await Promise.all(
+      baseItems.slice(0, 5).map(async (item) => {
+        try {
+          const omdb = await fetchOMDbMetadata({ imdbId: item.imdbId, apiKey: OMDB_API_KEY });
+          if (omdb?.imdbRating) {
+            item.imdbRating = omdb.imdbRating;
+            item.rating = omdb.imdbRating;
+            item.ratingSource = "IMDb";
+          }
+          if (omdb?.fullPlot) {
+            item.overview = omdb.fullPlot;
+            item.fullPlot = omdb.fullPlot;
+          }
+        } catch {
+          // keep IMDb suggestion item without rating
+        }
+      })
+    );
+  }
+  return baseItems;
 }
 
 async function searchKitsu(query) {
@@ -446,66 +480,68 @@ async function searchAniListManga(query) {
   });
   if (!res.ok) throw new Error(`AniList Manga HTTP ${res.status}`);
   const data = await res.json();
-  return (data?.data?.Page?.media || []).map((m) => ({
-    id: `anilist-manga:${m.id}`,
-    source: "anilist-manga",
-    status: ({ RELEASING: "ongoing", FINISHED: "finished", HIATUS: "hiatus", CANCELLED: "cancelled" })[m.status] || "unknown",
-    url: `https://anilist.co/manga/${m.id}`,
-    mediaType: "manga",
-    title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
-    originalTitle: m.title?.romaji || m.title?.native || "",
-    year: m.startDate?.year ? String(m.startDate.year) : "",
-    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
-    overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
-    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
-    episodes: Number(m.chapters || 0) || null
-  }));
+  return (data?.data?.Page?.media || []).map((m) => {
+    const rating = m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null;
+    return {
+      id: `anilist-manga:${m.id}`,
+      source: "anilist-manga",
+      status: ({ RELEASING: "ongoing", FINISHED: "finished", HIATUS: "hiatus", CANCELLED: "cancelled" })[m.status] || "unknown",
+      url: `https://anilist.co/manga/${m.id}`,
+      mediaType: "manga",
+      title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+      originalTitle: m.title?.romaji || m.title?.native || "",
+      year: m.startDate?.year ? String(m.startDate.year) : "",
+      rating,
+      ratingSource: rating ? "AL" : "",
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+      backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+      overview: cleanSynopsisText(m.description || "").slice(0, 420),
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      episodes: Number(m.chapters || 0) || null
+    };
+  });
 }
 
 async function searchJikanManga(query) {
-  const data = await getJson(`https://api.jikan.moe/v4/manga?q=${encodeURIComponent(query)}&limit=10&sfw=true`);
-  return (data?.data || []).map((m) => ({
-    id: `jikan-manga:${m.mal_id}`,
-    source: "jikan-manga",
-    status: /hiatus/i.test(m.status) ? "hiatus" : /finished/i.test(m.status) ? "finished" : /publishing/i.test(m.status) ? "ongoing" : "unknown",
-    url: m.url,
-    mediaType: "manga",
-    title: m.title_english || m.title || "Unknown",
-    originalTitle: m.title_japanese || m.title || "",
-    year: m.published?.prop?.from?.year ? String(m.published.prop.from.year) : "",
-    rating: Number(m.score || 0),
-    poster: m.images?.jpg?.large_image_url || m.images?.jpg?.image_url || "",
-    backdrop: m.images?.jpg?.large_image_url || "",
-    overview: String(m.synopsis || "").slice(0, 420),
-    genres: (m.genres || []).map((g) => g.name).slice(0, 4),
-    episodes: Number(m.chapters || 0) || null
-  }));
+  const data = await jikanFetch(`/manga?q=${encodeURIComponent(query)}&limit=10&sfw=true`);
+  return (data?.data || []).map(normalizeJikanManga).filter(Boolean);
 }
 
 async function searchComics(query) {
+  if (COMICVINE_API_KEY) {
+    try {
+      const cvItems = await searchComicVineVolumes(query, { apiKey: COMICVINE_API_KEY, limit: 12 });
+      if (cvItems.length) return cvItems;
+    } catch {
+      // fallback to Open Library
+    }
+  }
   const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(query + " comic")}&limit=10`;
   const data = await getJson(url);
   return (data?.docs || [])
     .filter((d) => d?.title)
     .slice(0, 10)
-    .map((d, idx) => ({
-      id: `comic:${d.key?.replace(/\//g, "_") || idx}`,
-      source: "comics",
-      mediaType: "comic",
-      title: d.title,
-      originalTitle: d.title,
-      year: d.first_publish_year ? String(d.first_publish_year) : "",
-      rating: d.ratings_average ? Number((Number(d.ratings_average) * 2).toFixed(1)) : 0,
-      poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
-      backdrop: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
-      overview: Array.isArray(d.author_name) ? `By ${d.author_name.slice(0, 2).join(", ")}` : "Comic Series",
-      genres: ["Comics", ...(Array.isArray(d.subject) ? d.subject.slice(0, 2) : [])].slice(0, 4),
-      status: "unknown",
-      url: `https://openlibrary.org${d.key}`,
-      episodes: null
-    }));
+    .map((d, idx) => {
+      const rating = Number(d.ratings_average) > 0 ? Number((Number(d.ratings_average) * 2).toFixed(1)) : null;
+      return {
+        id: `comic:${d.key?.replace(/\//g, "_") || idx}`,
+        source: "comics",
+        mediaType: "comic",
+        title: d.title,
+        originalTitle: d.title,
+        year: d.first_publish_year ? String(d.first_publish_year) : "",
+        rating,
+        ratingSource: rating ? "OL" : "",
+        poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
+        backdrop: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : "",
+        overview: Array.isArray(d.author_name) ? `By ${d.author_name.slice(0, 2).join(", ")}` : "",
+        genres: ["Comics", ...(Array.isArray(d.subject) ? d.subject.slice(0, 2) : [])].slice(0, 4),
+        status: "unknown",
+        url: `https://openlibrary.org${d.key}`,
+        episodes: null,
+        trailer: null
+      };
+    });
 }
 
 // Reading catalogs and source-attributed news are independent of personal ledgers.
@@ -535,7 +571,24 @@ app.get("/api/reading", async (req, res) => {
   const q = String(req.query.q || "").trim().slice(0, 120);
   try {
     const data = await cachedReading(JSON.stringify([type, language, status, q]), () => getReadingCatalog({ type, language, status, q }));
-    res.json({ ...data, items: data.items.filter((x) => status === "all" || x.status === status) });
+    let items = data.items.filter((x) => status === "all" || x.status === status);
+    if (type === "manga" && data.source === "MangaDex" && items.length) {
+      try {
+        const jikanPool = q ? await searchJikanManga(q) : await jikanTopManga();
+        if (jikanPool.length) {
+          items = items.map((item) => {
+            const match = pickBestTitleMatch(jikanPool, { title: item.title, originalTitle: item.originalTitle, year: item.year });
+            if (match?.malScore) {
+              return { ...item, rating: match.malScore, malScore: match.malScore, ratingSource: "MAL" };
+            }
+            return item;
+          });
+        }
+      } catch {
+        // best-effort MAL score enrichment; never fail /api/reading
+      }
+    }
+    res.json({ ...data, items });
   } catch {
     res.status(502).json({ error: "Reading source unavailable. Please retry. / تعذر الاتصال بمصدر القراءة." });
   }
@@ -555,8 +608,21 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     tmdbConfigured: hasTMDB,
+    omdbConfigured: Boolean(OMDB_API_KEY),
+    comicVineConfigured: Boolean(COMICVINE_API_KEY),
     geminiConfigured: Boolean(GEMINI_API_KEY),
-    providers: { tvmaze: true, jikan: true, anilist: true, imdb: true, kitsu: true, mangadex: true, comics: true, tmdb: hasTMDB },
+    providers: {
+      tvmaze: true,
+      jikan: true,
+      anilist: true,
+      imdb: true,
+      kitsu: true,
+      mangadex: true,
+      comics: true,
+      tmdb: hasTMDB,
+      omdb: Boolean(OMDB_API_KEY),
+      comicvine: Boolean(COMICVINE_API_KEY)
+    },
     appVersion: "3.0.0"
   });
 });
@@ -578,18 +644,35 @@ app.get("/api/discover", async (req, res) => {
   }
   if (type === "all" || type === "manga") {
     tasks.push(safeProvider("mangadex", mangaDexTrending()));
+    tasks.push(safeProvider("jikan-manga", jikanTopManga()));
   }
   if (type === "all" || type === "comic") {
-    tasks.push(safeProvider("comics", searchComics("batman spider-man")));
+    tasks.push(
+      safeProvider(
+        COMICVINE_API_KEY ? "comicvine" : "comics",
+        COMICVINE_API_KEY
+          ? searchComicVineVolumes("", { apiKey: COMICVINE_API_KEY, limit: 14 }).then((list) =>
+              list.length ? list : searchComics("batman spider-man")
+            )
+          : searchComics("batman spider-man")
+      )
+    );
   }
 
   const results = await Promise.all(tasks);
-  const catalogMatches = type === "all" ? EXTENDED_CATALOG : EXTENDED_CATALOG.filter((x) => x.mediaType === type);
-  const items = uniqueItems([...results.flatMap((entry) => entry.items), ...catalogMatches]);
+  const liveItems = results.flatMap((entry) => entry.items);
+  const coveredTypes = new Set(liveItems.map((x) => x?.mediaType).filter(Boolean));
+  const fallbackTypes = type === "all" ? ["movie", "tv", "anime", "manga", "comic"] : [type];
+  const catalogFallback = EXTENDED_CATALOG.filter(
+    (x) => fallbackTypes.includes(x.mediaType) && !coveredTypes.has(x.mediaType)
+  );
+  const items = uniqueItems([...liveItems, ...catalogFallback]);
   res.set("Cache-Control", "public, max-age=120");
   res.json({
     items,
     tmdbConfigured: hasTMDB,
+    omdbConfigured: Boolean(OMDB_API_KEY),
+    comicVineConfigured: Boolean(COMICVINE_API_KEY),
     providers: results.map(({ label, error, items: providerItems }) => ({
       id: label,
       available: !error,
@@ -621,7 +704,7 @@ app.get("/api/search", async (req, res) => {
   }
   if (type === "all" || type === "anime") {
     tasks.push(safeProvider("anilist", searchAniList(query)));
-    tasks.push(safeProvider("jikan", getJson(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&limit=12&sfw=true`)
+    tasks.push(safeProvider("jikan", jikanFetch(`/anime?q=${encodeURIComponent(query)}&limit=12&sfw=true`)
       .then((result) => (result.data || []).map(normaliseJikan))));
     tasks.push(safeProvider("kitsu", searchKitsu(query)));
   }
@@ -631,14 +714,17 @@ app.get("/api/search", async (req, res) => {
     tasks.push(safeProvider("jikan-manga", searchJikanManga(query)));
   }
   if (type === "all" || type === "comic") {
-    tasks.push(safeProvider("comics", searchComics(query)));
+    tasks.push(safeProvider(COMICVINE_API_KEY ? "comicvine" : "comics", searchComics(query)));
   }
 
   const results = await Promise.all(tasks);
+  const liveItems = results.flatMap((entry) => entry.items);
   res.set("Cache-Control", "public, max-age=60");
   res.json({
-    items: uniqueItems([...localMatches, ...results.flatMap((entry) => entry.items)]),
+    items: uniqueItems([...liveItems, ...localMatches]),
     tmdbConfigured: hasTMDB,
+    omdbConfigured: Boolean(OMDB_API_KEY),
+    comicVineConfigured: Boolean(COMICVINE_API_KEY),
     providers: results.map(({ label, error, items }) => ({ id: label, available: !error, count: items.length, message: error }))
   });
 });
@@ -996,40 +1082,122 @@ app.get("/api/episodes/tmdb/:id", async (req, res) => {
   }
 });
 
+app.get("/api/metadata", async (req, res) => {
+  const allowedTypes = ["movie", "tv", "anime", "manga", "comic"];
+  const mediaType = allowedTypes.includes(req.query.mediaType) ? req.query.mediaType : "tv";
+  const lang = req.query.lang === "ar" ? "ar" : "en";
+  try {
+    const result = await resolveExternalMetadata(
+      {
+        id: String(req.query.id || "").trim().slice(0, 120),
+        mediaType,
+        title: String(req.query.title || "").trim().slice(0, 180),
+        originalTitle: String(req.query.originalTitle || "").trim().slice(0, 180),
+        year: String(req.query.year || "").trim().slice(0, 12),
+        provider: String(req.query.provider || "").trim().slice(0, 40),
+        sourceId: String(req.query.sourceId || "").trim().slice(0, 80),
+        lang
+      },
+      {
+        tmdbRequest: hasTMDB ? tmdb : null,
+        hasTMDB,
+        omdbApiKey: OMDB_API_KEY,
+        comicVineApiKey: COMICVINE_API_KEY
+      }
+    );
+    res.set("Cache-Control", "public, max-age=300");
+    res.json(result);
+  } catch (error) {
+    res.status(error.status || 502).json({ error: error.message || "Could not fetch external metadata." });
+  }
+});
+
+app.post("/api/metadata/summary", async (req, res) => {
+  const title = String(req.body?.title || "").trim().slice(0, 180);
+  if (!title) return res.status(400).json({ error: "Title is required." });
+  const allowedTypes = ["movie", "tv", "anime", "manga", "comic"];
+  const mediaType = allowedTypes.includes(req.body?.mediaType) ? req.body.mediaType : "tv";
+  const year = String(req.body?.year || "").trim().slice(0, 12);
+  const mode = req.body?.mode === "plot" ? "plot" : "intro";
+  const lang = req.body?.lang === "ar" ? "ar" : "en";
+  const genres = Array.isArray(req.body?.genres) ? req.body.genres.slice(0, 5) : [];
+  const network = String(req.body?.network || "").trim().slice(0, 120);
+  const authors = Array.isArray(req.body?.authors) ? req.body.authors.slice(0, 5) : [];
+  const episodes = Number(req.body?.episodes || 0) || 0;
+
+  const cacheKey = `summary:${title.toLowerCase()}:${mediaType}:${year}:${mode}:${lang}`;
+  try {
+    const payload = await defaultMetadataCache.getOrLoad(
+      cacheKey,
+      async () => {
+        if (GEMINI_API_KEY) {
+          const systemInstruction =
+            lang === "ar"
+              ? "أنت محرر محتوى إعلامي دقيق. اكتب بالعربية فقط بدون مقدمات أو تنسيق ماركداون، ولا تختلق حقائق غير معروفة."
+              : "You are a concise media metadata editor. Write plain text only without markdown or preamble, and never fabricate facts.";
+          const userPrompt =
+            mode === "plot"
+              ? lang === "ar"
+                ? `اكتب ملخص حبكة مختصراً (3 إلى 4 جمل) لـ ${mediaType} بعنوان "${title}" ${year ? `(${year})` : ""}. إذا لم تكن واثقاً من التفاصيل، صف الفكرة العامة بدقة.`
+                : `Write a concise 3 to 4 sentence plot summary for the ${mediaType} "${title}" ${year ? `(${year})` : ""}. If unsure of details, describe the general premise accurately.`
+              : lang === "ar"
+                ? `اكتب نبذة تعريفية قصيرة بدون حرق أحداث (جملتين فقط) لـ ${mediaType} بعنوان "${title}" ${year ? `(${year})` : ""} ${genres.length ? `تصنيفات: ${genres.join("، ")}` : ""}.`
+                : `Write a concise spoiler-free 2-sentence introduction for the ${mediaType} "${title}" ${year ? `(${year})` : ""} ${genres.length ? `genres: ${genres.join(", ")}` : ""}.`;
+          const aiText = await callGeminiSmart({ systemInstruction, userPrompt });
+          if (aiText) return { summary: cleanSynopsisText(aiText), source: "ai" };
+        }
+        return {
+          summary: buildFallbackGeneratedSummary(
+            { title, mediaType, year, genres, network, authors, episodes },
+            { lang, mode }
+          ),
+          source: "metadata"
+        };
+      },
+      60 * 60 * 1000
+    );
+    res.json(payload);
+  } catch (error) {
+    res.status(502).json({ error: error.message || "Could not generate summary." });
+  }
+});
+
 app.get("/api/details/:provider/:id", async (req, res) => {
   const { provider, id } = req.params;
   if (!/^\d+$/.test(id)) return res.status(400).json({ error: "Invalid title ID." });
+  if (!["tvmaze", "jikan", "jikan-manga", "tmdb", "comicvine"].includes(provider)) {
+    return res.status(400).json({ error: "Unknown metadata provider." });
+  }
+  const mediaType =
+    provider === "jikan"
+      ? "anime"
+      : provider === "jikan-manga"
+        ? "manga"
+        : provider === "comicvine"
+          ? "comic"
+          : provider === "tvmaze"
+            ? "tv"
+            : req.query.mediaType === "movie"
+              ? "movie"
+              : "tv";
+  const lang = req.query.lang === "ar" ? "ar" : "en";
   try {
-    let item;
-    if (provider === "tvmaze") {
-      item = normaliseTVMaze(await getJson(`https://api.tvmaze.com/shows/${id}`));
-    } else if (provider === "jikan") {
-      const result = await getJson(`https://api.jikan.moe/v4/anime/${id}/full`);
-      item = normaliseJikan(result.data);
-      if (item && result.data) {
-        item.studios = (result.data.studios || []).map((studio) => studio.name);
-        item.themes = (result.data.themes || []).map((theme) => theme.name);
-        item.season = result.data.season || "";
-        item.source = result.data.source || "";
-        item.episodes = result.data.episodes ?? item.episodes;
+    const { item } = await resolveExternalMetadata(
+      {
+        id: provider === "jikan" ? `jikan-${id}` : provider === "tmdb" ? `tmdb-${mediaType}-${id}` : `${provider}:${id}`,
+        mediaType,
+        provider,
+        sourceId: id,
+        lang
+      },
+      {
+        tmdbRequest: hasTMDB ? tmdb : null,
+        hasTMDB,
+        omdbApiKey: OMDB_API_KEY,
+        comicVineApiKey: COMICVINE_API_KEY
       }
-    } else if (provider === "tmdb") {
-      const type = req.query.mediaType === "movie" ? "movie" : "tv";
-      const result = await tmdb(`/${type}/${id}`, { language: "en-US" });
-      item = normaliseTMDB({ ...result, media_type: type }, type);
-      if (item && result) {
-        item.tagline = result.tagline || "";
-        item.genres = (result.genres || []).map((genre) => genre.name);
-        item.runtime = result.runtime || result.episode_run_time?.[0] || null;
-        item.seasons = result.number_of_seasons || null;
-        item.episodes = result.number_of_episodes || null;
-        item.createdBy = (result.created_by || []).map((person) => person.name);
-        item.network = (result.networks || []).map((network) => network.name).join(", ");
-      }
-    } else {
-      return res.status(400).json({ error: "Unknown metadata provider." });
-    }
-    if (!item) return res.status(404).json({ error: "Title not found." });
+    );
+    if (!item || !Object.keys(item).length) return res.status(404).json({ error: "Title not found." });
     res.set("Cache-Control", "public, max-age=180");
     res.json({ item });
   } catch (error) {

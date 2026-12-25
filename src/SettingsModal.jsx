@@ -196,17 +196,21 @@ export default function SettingsModal({
           <div className="settings-group" style={{ margin: 0 }}>
             <h3><Activity size={16} /> {isAr ? "المنصات ومصادر البيانات المربوطة" : "Connected Metadata & Reader Providers"}</h3>
             {[
-              { code: "AL", name: "AniList", desc: isAr ? "أنمي ومانجا وبث الحلقات القادمة" : "Anime, Manga & Live Airing" },
-              { code: "MD", name: "MangaDex / WeebCentral / Comix / عاشق المانجا", desc: isAr ? "بحث وروابط قراءة المانجا والمانهوا" : "Manga & Manhwa search + reader links" },
-              { code: "BC", name: "Comics & BatCave", desc: isAr ? "الكوميكس العالمية وروابط القراءة" : "Comics discovery & reader links" },
-              { code: "IM", name: "IMDb & TVmaze", desc: isAr ? "أفلام ومسلسلات وجداول العرض" : "Movies, TV & Schedules" },
-              { code: "JK", name: "Jikan (MyAnimeList) & Kitsu", desc: isAr ? "قاعدة بيانات الأنمي والمانجا" : "MAL & Kitsu Anime/Manga" },
-              { code: "TM", name: "TMDB", desc: health.tmdbConfigured ? "Connected" : "Optional API key" }
+              { code: "JK", name: "Jikan (MyAnimeList)", desc: isAr ? "أنمي ومانجا: تقييم MAL، نبذة رسمية، وإعلانات" : "Anime & Manga: MAL score, synopsis & trailers", active: true, badge: isAr ? "مجاني · نشط" : "Free · Active" },
+              { code: "TM", name: "TMDB", desc: isAr ? "أفلام ومسلسلات: نبذة، تقييم وإعلانات يوتيوب" : "Movies & TV: overview, score & YouTube trailers", active: Boolean(health.tmdbConfigured), badge: health.tmdbConfigured ? (isAr ? "متصل" : "Connected") : "TMDB_API_KEY" },
+              { code: "OM", name: "OMDb (IMDb)", desc: isAr ? "تقييم IMDb الدقيق وملخص القصة الكامل (اختياري)" : "Exact IMDb rating & full plot (optional)", active: Boolean(health.omdbConfigured), badge: health.omdbConfigured ? (isAr ? "متصل" : "Connected") : "OMDB_API_KEY" },
+              { code: "CV", name: "Comic Vine", desc: isAr ? "مقدمات وأوصاف الكوميكس الرسمية (اختياري)" : "Official comics intros & descriptions (optional)", active: Boolean(health.comicVineConfigured), badge: health.comicVineConfigured ? (isAr ? "متصل" : "Connected") : "COMICVINE_API_KEY" },
+              { code: "AL", name: "AniList", desc: isAr ? "أنمي ومانجا وبث الحلقات القادمة" : "Anime, Manga & Live Airing", active: true, badge: isAr ? "نشط" : "Active" },
+              { code: "MD", name: "MangaDex / WeebCentral / Comix / عاشق المانجا", desc: isAr ? "بحث وروابط قراءة المانجا والمانهوا" : "Manga & Manhwa search + reader links", active: true, badge: isAr ? "نشط" : "Active" },
+              { code: "BC", name: "Open Library & BatCave", desc: isAr ? "فهرس الكوميكس وروابط القراءة" : "Comics fallback catalog & reader links", active: true, badge: isAr ? "نشط" : "Active" },
+              { code: "IM", name: "IMDb & TVmaze", desc: isAr ? "أفلام ومسلسلات وجداول العرض" : "Movies, TV & Schedules", active: true, badge: isAr ? "نشط" : "Active" }
             ].map((p) => (
               <div className="settings-provider" key={p.name}>
                 <div className="provider-logo provider-tvmaze">{p.code}</div>
                 <div><b>{p.name}</b><p>{p.desc}</p></div>
-                <span className="connection-status"><span /> Active</span>
+                <span className="connection-status" style={!p.active ? { opacity: 0.65 } : undefined}>
+                  <span style={!p.active ? { background: "#94a3b8" } : undefined} /> {p.badge}
+                </span>
               </div>
             ))}
           </div>

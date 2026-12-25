@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { searchComicVineVolumes } from "./externalMetadata.js";
 
 export const NEWS_SOURCES = [
   { id: "deadline", name: "Deadline", url: "https://deadline.com/feed/", types: ["movie", "tv"] },
@@ -176,10 +177,19 @@ export function normalizeManga(m, language = "en") {
 }
 export async function getReadingCatalog({ type = "manga", language = "en", status = "all", q = "" } = {}) {
   if (type === "comic") {
+    const cvKey = process.env.COMICVINE_API_KEY?.trim();
+    if (cvKey) {
+      try {
+        const items = await searchComicVineVolumes(q, { apiKey: cvKey, limit: 24 });
+        if (items.length) return { source: "Comic Vine", items };
+      } catch {
+        // fall through to Open Library
+      }
+    }
     const query = new URLSearchParams({ q: q ? `${q} subject:comics` : "subject:comics", limit: "24", fields: "key,title,author_name,first_publish_year,cover_i" });
     if (language === "ar") query.set("language", "ara");
     const data = await fetchResource(`https://openlibrary.org/search.json?${query}`);
-    return { source: "Open Library", items: (data.docs || []).map((d) => ({ id: `comic:${d.key.replace(/\//g, "_")}`, title: d.title, mediaType: "comic", status: "unknown", episodes: null,
+    return { source: "Open Library", items: (data.docs || []).map((d) => ({ id: `comic:${d.key.replace(/\//g, "_")}`, title: d.title, mediaType: "comic", status: "unknown", episodes: null, rating: null, ratingSource: "",
       year: String(d.first_publish_year || ""), poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : "", overview: (d.author_name || []).join(", "), url: `https://openlibrary.org${d.key}` })) };
   }
   const query = new URLSearchParams({ limit: "24", "includes[]": "cover_art", "contentRating[]": "safe", "order[followedCount]": "desc", "availableTranslatedLanguage[]": language });
@@ -195,7 +205,10 @@ export async function getReadingCatalog({ type = "manga", language = "en", statu
     const query = new URLSearchParams({ limit: "24", sfw: "true", order_by: "members", sort: "desc" });
     if (q) query.set("q", q);
     const data = await fetchResource(`https://api.jikan.moe/v4/manga?${query}`);
-    return { source: "Jikan / MyAnimeList", items: (data.data || []).map((m) => ({ id: `jikan-manga:${m.mal_id}`, source: "jikan-manga", mediaType: "manga", title: m.title_english || m.title, status: publicationStatus(m.status), episodes: m.chapters || null, poster: m.images?.jpg?.image_url || "", overview: m.synopsis || "", url: m.url, genres: (m.genres || []).map((g) => g.name) })) };
+    return { source: "Jikan / MyAnimeList", items: (data.data || []).map((m) => {
+      const score = Number(m.score) > 0 ? Number(Number(m.score).toFixed(1)) : null;
+      return { id: `jikan-manga:${m.mal_id}`, source: "jikan-manga", provider: "jikan-manga", mediaType: "manga", title: m.title_english || m.title, status: publicationStatus(m.status), episodes: m.chapters || null, rating: score, malScore: score, ratingSource: score ? "MAL" : "", poster: m.images?.jpg?.image_url || "", overview: m.synopsis || "", url: m.url, genres: (m.genres || []).map((g) => g.name) };
+    }) };
   }
 }
 export async function getChapterReleases(language = "en", mangaId = "") {

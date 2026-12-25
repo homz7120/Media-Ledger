@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, BarChart3, BookmarkPlus, BookMarked, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe, HelpCircle,
+  Clapperboard, Clock3, Cloud, Compass, Download, Eye, EyeOff, Film, Flame, Github, Globe, HelpCircle,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
   Play, Plus, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
@@ -20,6 +20,7 @@ import YouTubeView from "./YouTubeView.jsx";
 import ReadingView from "./ReadingView.jsx";
 import MediaNewsView from "./MediaNewsView.jsx";
 import { publicationLabel } from "./readingSources.js";
+import { getRatingBadge, getSecondaryRatingBadges, splitSynopsisAndSpoilers } from "./mediaDetails.js";
 import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
@@ -34,6 +35,7 @@ import { EXTENDED_CATALOG, getRecommendations, searchMediaItems } from "./recomm
 import { buildUserTasteProfile, rankSearchResultsForUser, rankWorthYourWatchlist } from "./tasteProfile.js";
 
 const DEMO_ITEMS = EXTENDED_CATALOG;
+const clientMetadataCache = new Map();
 
 const safeJson = (value, fallback) => {
   try { return JSON.parse(value) ?? fallback; } catch { return fallback; }
@@ -67,7 +69,18 @@ function Poster({ item, className = "", onClick, compact = false, lang = "en" })
   const [failed, setFailed] = useState(false);
   const title = item?.title || "Unknown title";
   const first = title.slice(0, 1).toUpperCase();
-  const catText = item?.mediaType === "movie" ? t(lang, "formatFilm") : item?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const isAr = lang === "ar";
+  const catText =
+    item?.mediaType === "movie"
+      ? t(lang, "formatFilm")
+      : item?.mediaType === "anime"
+        ? t(lang, "formatAnime")
+        : item?.mediaType === "manga"
+          ? (isAr ? "مانجا" : "Manga")
+          : item?.mediaType === "comic"
+            ? (isAr ? "كوميكس" : "Comic")
+            : t(lang, "formatSeries");
+  const badge = getRatingBadge(item);
   return (
     <button className={`poster ${compact ? "poster-compact" : ""} ${className}`} onClick={onClick} aria-label={`Open ${title}`} type="button">
       {!failed && item?.poster ? <img src={item.poster} alt="" loading="lazy" onError={() => setFailed(true)} /> : (
@@ -78,7 +91,13 @@ function Poster({ item, className = "", onClick, compact = false, lang = "en" })
         </span>
       )}
       <span className="poster-shade" />
-      {item?.rating > 0 && <span className="poster-rating"><Star size={11} fill="currentColor" /> {Number(item.rating).toFixed(1)}</span>}
+      {badge && (
+        <span className={`poster-rating ${badge.source ? `poster-rating-${badge.source.toLowerCase()}` : ""}`}>
+          <Star size={11} fill="currentColor" />
+          {badge.source && <b className="poster-rating-src">{badge.source}</b>}
+          <span>{badge.scoreText}</span>
+        </span>
+      )}
     </button>
   );
 }
@@ -243,7 +262,16 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
   const [userScore, setUserScore] = useState(entry?.userScore || 0);
   const [saving, setSaving] = useState(false);
   const isReading = ["manga", "comic"].includes(item.mediaType);
+  const isAr = lang === "ar";
   const [plannedNextRelease, setPlannedNextRelease] = useState(entry?.plannedNextRelease || "");
+  const [metaLoading, setMetaLoading] = useState(false);
+  const [metaError, setMetaError] = useState("");
+  const [retryTick, setRetryTick] = useState(0);
+  const [spoilersOpen, setSpoilersOpen] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState("");
+  const [summaryError, setSummaryError] = useState("");
+  const [generatedSummary, setGeneratedSummary] = useState({ intro: "", plot: "" });
+  const [providersUsed, setProvidersUsed] = useState([]);
 
   const statuses = [
     { id: "watching", label: t(lang, "statusWatching") },
@@ -257,13 +285,99 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
     setEpisodes([]);
     setShowEpisodes(false);
     setEpisodesError("");
-    if (item.provider && item.provider !== "demo" && item.sourceId) {
-      const q = item.mediaType === "movie" ? "?mediaType=movie" : "";
-      api(`/api/details/${item.provider}/${item.sourceId}${q}`)
-        .then((result) => setDetails((old) => ({ ...old, ...result.item })))
-        .catch(() => {});
+    setSpoilersOpen(false);
+    setMetaError("");
+    setSummaryError("");
+    setGeneratedSummary({ intro: "", plot: "" });
+    setProvidersUsed([]);
+
+    const cacheKey = `${item?.id || item?.title || ""}::${lang}`;
+    if (retryTick === 0 && clientMetadataCache.has(cacheKey)) {
+      const cached = clientMetadataCache.get(cacheKey);
+      if (cached?.item) {
+        setDetails((old) => ({ ...old, ...cached.item, id: old.id, mediaType: old.mediaType }));
+        setProvidersUsed(cached.providersUsed || []);
+      }
+      setMetaLoading(false);
+      return;
     }
-  }, [item?.id]);
+
+    const controller = new AbortController();
+    setMetaLoading(true);
+    const params = new URLSearchParams({
+      id: item?.id || "",
+      mediaType: item?.mediaType || "tv",
+      title: item?.title || "",
+      originalTitle: item?.originalTitle || "",
+      year: item?.year || "",
+      provider: item?.provider || "",
+      sourceId: item?.sourceId || "",
+      lang
+    });
+    fetch(`/api/metadata?${params}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        return data;
+      })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const incoming = {};
+        for (const [k, v] of Object.entries(result?.item || {})) {
+          if (v === undefined) continue;
+          if (k === "rating" || k === "ratingSource" || k === "trailer" || k === "malScore" || k === "imdbRating" || k === "tmdbRating") {
+            incoming[k] = v;
+          } else if (v !== null && v !== "") {
+            if (Array.isArray(v) && v.length === 0) continue;
+            incoming[k] = v;
+          }
+        }
+        clientMetadataCache.set(cacheKey, { item: incoming, providersUsed: result?.providersUsed || [] });
+        setDetails((old) => ({ ...old, ...incoming, id: old.id, mediaType: old.mediaType }));
+        setProvidersUsed(result?.providersUsed || []);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setMetaError(err?.message || (isAr ? "تعذر جلب البيانات الرسمية." : "Could not load official metadata."));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMetaLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [item?.id, lang, retryTick]);
+
+  const requestGeneratedSummary = async (mode = "intro") => {
+    setSummaryLoading(mode);
+    setSummaryError("");
+    try {
+      const res = await fetch("/api/metadata/summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          title: details.title,
+          mediaType: details.mediaType,
+          year: details.year,
+          genres: details.genres,
+          network: details.network,
+          authors: details.authors,
+          episodes: details.episodes || entry?.totalEpisodes || 0,
+          mode,
+          lang
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.summary) throw new Error(data?.error || (isAr ? "تعذر توليد الملخص." : "Could not generate summary."));
+      setGeneratedSummary((prev) => ({ ...prev, [mode]: data.summary }));
+    } catch (err) {
+      setSummaryError(err?.message || (isAr ? "تعذر توليد الملخص." : "Could not generate summary."));
+    } finally {
+      setSummaryLoading("");
+    }
+  };
 
   const canTrackEpisodes = ["tvmaze", "tmdb"].includes(details.provider) && details.mediaType === "tv";
   const loadEpisodes = async () => {
@@ -292,7 +406,25 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
     setTimeout(() => setSaving(false), 250);
   };
 
-  const catText = isReading ? (details.mediaType === "manga" ? (lang === "ar" ? "مانجا" : "Manga") : (lang === "ar" ? "كوميكس" : "Comics")) : details?.mediaType === "movie" ? t(lang, "formatFilm") : details?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const catText = isReading ? (details.mediaType === "manga" ? (isAr ? "مانجا" : "Manga") : (isAr ? "كوميكس" : "Comics")) : details?.mediaType === "movie" ? t(lang, "formatFilm") : details?.mediaType === "anime" ? t(lang, "formatAnime") : t(lang, "formatSeries");
+  const primaryBadge = getRatingBadge(details);
+  const secondaryBadges = getSecondaryRatingBadges(details);
+  const synopsis = splitSynopsisAndSpoilers(
+    { ...details, generatedIntro: generatedSummary.intro, generatedPlot: generatedSummary.plot },
+    lang
+  );
+  const hasTrailer = Boolean(details?.trailer && (details.trailer.embedUrl || details.trailer.watchUrl));
+  const sourceCreditLabel = providersUsed.length
+    ? providersUsed.map((p) => ({ jikan: "Jikan / MyAnimeList", "jikan-manga": "Jikan / MyAnimeList", tmdb: "TMDB", omdb: "OMDb / IMDb", tvmaze: "TVmaze", comicvine: "Comic Vine", openlibrary: "Open Library" }[p] || p)).join(" · ")
+    : details.provider === "jikan" || details.provider === "jikan-manga"
+      ? "Jikan / MyAnimeList"
+      : details.provider === "tvmaze"
+        ? "TVmaze"
+        : details.provider === "tmdb"
+          ? "TMDB"
+          : details.provider === "comicvine"
+            ? "Comic Vine"
+            : "";
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -305,21 +437,146 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
               <span className="pill pill-purple">{catText}</span>
               <h2>{details.title}</h2>
               {details.originalTitle && details.originalTitle !== details.title && <p className="original-title">{details.originalTitle}</p>}
-              <div className="detail-meta"><span>{details.year || "Year unknown"}</span>{details.rating > 0 && <span><Star size={13} fill="currentColor" /> {Number(details.rating).toFixed(1)} <small>provider score</small></span>}{details.runtime && <span>{typeof details.runtime === "number" ? `${details.runtime} min` : details.runtime}</span>}</div>
+              <div className="detail-meta">
+                <span>{details.year || (isAr ? "سنة غير معروفة" : "Year unknown")}</span>
+                {primaryBadge && (
+                  <span className={`detail-rating-badge ${primaryBadge.source ? `badge-${primaryBadge.source.toLowerCase()}` : ""}`}>
+                    <Star size={13} fill="currentColor" />
+                    {primaryBadge.source && <b>{primaryBadge.source}</b>}
+                    <span>{primaryBadge.scoreText}</span>
+                  </span>
+                )}
+                {secondaryBadges.map((b) => (
+                  <span key={b.source} className={`detail-rating-badge is-secondary badge-${b.source.toLowerCase()}`}>
+                    <b>{b.source}</b>
+                    <span>{b.scoreText}</span>
+                  </span>
+                ))}
+                {details.runtime && <span>{typeof details.runtime === "number" ? `${details.runtime} min` : details.runtime}</span>}
+                {details.episodes > 0 && details.mediaType !== "movie" && (
+                  <span>{details.episodes} {isReading ? (isAr ? "فصل/عدد" : "ch/issues") : (isAr ? "حلقة" : "eps")}</span>
+                )}
+                {metaLoading && (
+                  <span className="detail-loading-pill">
+                    <LoaderCircle size={12} className="spin" />
+                    {isAr ? "جلب البيانات الرسمية…" : "Loading API data…"}
+                  </span>
+                )}
+              </div>
               <div className="genre-list">{(details.genres || []).slice(0, 4).map((genre, idx) => <span key={`${typeof genre === "string" ? genre : genre.name}-${idx}`}>{typeof genre === "string" ? genre : genre.name}</span>)}</div>
-              <p className="detail-overview">{details.overview || "No synopsis supplied by the metadata provider."}</p>
-              {details.url && <a className="external-link" href={details.url} target="_blank" rel="noreferrer">View source <ExternalLink size={13} /></a>}
+              <div className="detail-synopsis-block">
+                <p className="detail-overview">
+                  {metaLoading && !synopsis.hasOfficialIntro
+                    ? (isAr ? "جارٍ جلب النبذة الرسمية من المصدر…" : "Fetching official synopsis from provider…")
+                    : synopsis.intro}
+                </p>
+                {!metaLoading && !synopsis.hasOfficialIntro && !synopsis.isGeneratedIntro && (
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    disabled={summaryLoading === "intro"}
+                    onClick={() => requestGeneratedSummary("intro")}
+                  >
+                    {summaryLoading === "intro" ? <LoaderCircle size={13} className="spin" /> : <Sparkles size={13} />}
+                    <span>{isAr ? "توليد نبذة مختصرة" : "Generate short summary"}</span>
+                  </button>
+                )}
+                {summaryError && <p className="inline-error">{summaryError}</p>}
+                {metaError && (
+                  <div className="detail-meta-error" role="alert">
+                    <span>{metaError}</span>
+                    <button type="button" onClick={() => setRetryTick((x) => x + 1)}>
+                      <RotateCcw size={12} /> {isAr ? "إعادة المحاولة" : "Retry"}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {details.url && <a className="external-link" href={details.url} target="_blank" rel="noreferrer">{isAr ? "عرض المصدر" : "View source"} <ExternalLink size={13} /></a>}
             </div>
           </div>
         </div>
         <div className="detail-body">
+          <div className="detail-spoilers-section">
+            <button
+              type="button"
+              className="spoilers-toggle-btn"
+              aria-expanded={spoilersOpen}
+              onClick={() => setSpoilersOpen((v) => !v)}
+            >
+              <span className="spoilers-toggle-main">
+                {spoilersOpen ? <EyeOff size={15} /> : <Eye size={15} />}
+                <span>{isAr ? "حرق الأحداث / ملخص القصة (Spoilers)" : "Spoilers / Plot Summary"}</span>
+              </span>
+              <span className="spoilers-toggle-hint">
+                <span>{spoilersOpen ? (isAr ? "إخفاء" : "Hide") : (isAr ? "اضغط للإظهار" : "Click to reveal")}</span>
+                <ChevronDown size={15} style={spoilersOpen ? { transform: "rotate(180deg)", transition: "transform .16s" } : { transition: "transform .16s" }} />
+              </span>
+            </button>
+            {spoilersOpen && (
+              <div className="spoilers-panel">
+                {synopsis.hasExtendedSpoilers ? (
+                  synopsis.spoilerPlot.split(/\n{2,}/).filter(Boolean).map((para, i) => (
+                    <p key={i}>{para}</p>
+                  ))
+                ) : (
+                  <>
+                    {synopsis.hasOfficialIntro && synopsis.fullOverview && <p>{synopsis.fullOverview}</p>}
+                    <p className="spoilers-empty-note">
+                      {isAr
+                        ? "لم يوفّر المصدر تفاصيل حرق إضافية تتجاوز النبذة الرسمية أعلاه."
+                        : "The API did not provide extended spoiler plot details beyond the official introduction above."}
+                    </p>
+                    {!generatedSummary.plot && (
+                      <div>
+                        <button
+                          type="button"
+                          className="button button-secondary button-sm"
+                          disabled={summaryLoading === "plot"}
+                          onClick={() => requestGeneratedSummary("plot")}
+                        >
+                          {summaryLoading === "plot" ? <LoaderCircle size={13} className="spin" /> : <Sparkles size={13} />}
+                          <span>{isAr ? "توليد ملخص للقصة" : "Generate plot overview"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {hasTrailer && (
+            <div className="detail-trailer-section">
+              <div className="detail-trailer-head">
+                <p className="eyebrow"><CirclePlay size={14} /> {isAr ? "الإعلان الرسمي (TRAILER)" : "OFFICIAL TRAILER"}</p>
+                {details.trailer.watchUrl && (
+                  <a className="external-link" href={details.trailer.watchUrl} target="_blank" rel="noreferrer">
+                    {isAr ? "فتح على يوتيوب" : "Watch on YouTube"} <ExternalLink size={12} />
+                  </a>
+                )}
+              </div>
+              {details.trailer.embedUrl && (
+                <div className="trailer-frame-wrap">
+                  <iframe
+                    src={details.trailer.embedUrl}
+                    title={details.trailer.label || `${details.title} Trailer`}
+                    loading="lazy"
+                    allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="detail-section-heading"><div><p className="eyebrow">YOUR TRACKER</p><h3>Keep your place</h3></div><span className="muted-label">{entry ? "Saved in library" : "Not in library yet"}</span></div>
           <div className="tracker-grid">
             <label className="field"><span>Status</span><select value={watchStatus} onChange={(e) => setWatchStatus(e.target.value)}>{statuses.map((status) => <option value={status.id} key={status.id}>{status.label}</option>)}</select></label>
-            <label className="field"><span>{isReading ? (lang === "ar" ? "الفصول المقروءة" : "Chapters read") : "Episodes watched"}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
+            <label className="field"><span>{isReading ? (isAr ? "الفصول المقروءة" : "Chapters read") : "Episodes watched"}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
             <label className="field"><span>Your score</span><select value={userScore} onChange={(e) => setUserScore(Number(e.target.value))}><option value="0">Not rated</option>{Array.from({ length: 10 }, (_, i) => <option value={i + 1} key={i + 1}>{i + 1} / 10</option>)}</select></label>
           </div>
-          {isReading && <div className="hub-controls"><span className={`publication-badge ${details.status || "unknown"}`}>{publicationLabel(details.status, lang)}</span><label className="field"><span>{lang === "ar" ? "موعد القراءة التالي (تحدده أنت)" : "Next reading date (your plan)"}</span><input type="date" value={plannedNextRelease} onChange={(e) => setPlannedNextRelease(e.target.value)} /></label></div>}
+          {isReading && <div className="hub-controls"><span className={`publication-badge ${details.status || "unknown"}`}>{publicationLabel(details.status, lang)}</span><label className="field"><span>{isAr ? "موعد القراءة التالي (تحدده أنت)" : "Next reading date (your plan)"}</span><input type="date" value={plannedNextRelease} onChange={(e) => setPlannedNextRelease(e.target.value)} /></label></div>}
           <label className="field notes-field"><span>Personal note <small>Private to this browser</small></span><textarea rows="2" maxLength="600" placeholder="Where did you leave off? Any thoughts to remember…" value={note} onChange={(e) => setNote(e.target.value)} /></label>
           <div className="modal-actions"><button className="button button-primary" type="button" disabled={saving} onClick={saveEntry}><Check size={16} /> {entry ? "Save progress" : "Add to my library"}</button>{entry && <button className="button button-quiet danger-text" type="button" onClick={() => onRemove(details)}><Trash2 size={15} /> Remove</button>}{details.mediaType === "tv" && <button className="button button-secondary" type="button" onClick={loadEpisodes}><ListVideo size={16} /> Episode guide</button>}</div>
           {showEpisodes && <div className="episodes-panel">
@@ -327,7 +584,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
             {details.provider === "tmdb" && <label className="field season-select"><span>Season</span><select value={season} onChange={(e) => { setSeason(Number(e.target.value)); setEpisodes([]); }}><option value="1">Season 1</option>{Array.from({ length: Math.max(1, Number(details.seasons || 1)) - 1 }, (_, i) => <option key={i + 2} value={i + 2}>Season {i + 2}</option>)}</select><button className="button button-secondary" type="button" onClick={loadEpisodes}>Load season</button></label>}
             {episodesLoading ? <div className="inline-loading"><LoaderCircle size={17} className="spin" /> Loading episode data…</div> : episodesError ? <p className="inline-error">{episodesError}</p> : episodes.length ? <div className="episodes-list">{episodes.map((ep) => <div className="episode-row" key={ep.id}><span className="episode-number">S{String(ep.season).padStart(2, "0")} · E{String(ep.number).padStart(2, "0")}</span><div><b>{ep.name}</b><small>{ep.date ? dateLabel(ep.date) : "Air date TBA"}{ep.runtime ? ` · ${ep.runtime} min` : ""}</small></div><button className={Number(currentEpisode) >= ep.absoluteNumber ? "episode-watched" : "episode-mark"} type="button" onClick={() => { const n = Number(ep.absoluteNumber || 0); setCurrentEpisode((v) => n > Number(v) ? n : Number(v)); onProgress?.(details, Math.max(Number(currentEpisode), n)); }} title="Mark watched">{Number(currentEpisode) >= ep.absoluteNumber ? <Check size={15} /> : <Plus size={15} />}</button></div>)}</div> : <div className="inline-loading">Open the episode guide to fetch the latest provider data.</div>}
           </div>}
-          {details.network && <p className="source-credit"><Info size={13} /> Metadata from {details.provider === "jikan" ? "Jikan / MyAnimeList" : details.provider === "tvmaze" ? "TVmaze" : details.provider === "tmdb" ? "TMDB" : "sample data"}{details.network ? ` · ${details.network}` : ""}</p>}
+          {(sourceCreditLabel || details.network) && <p className="source-credit"><Info size={13} /> {sourceCreditLabel ? `Metadata from ${sourceCreditLabel}` : "Metadata"}{details.network ? ` · ${details.network}` : ""}</p>}
         </div>
       </section>
     </div>
@@ -339,7 +596,7 @@ function App() {
   const [activeNav, setActiveNav] = useState("home");
   const [newsInitialType, setNewsInitialType] = useState("all");
   const [category, setCategory] = useState("all");
-  const [items, setItems] = useState(DEMO_ITEMS);
+  const [items, setItems] = useState([]);
   const [cloudUser, setCloudUser] = useState(null);
   const { library, setLibrary, hydrated: cloudHydrated, status: ledgerStatus, retry: retryLedger } = useCloudLedger(cloudUser);
   const [query, setQuery] = useState("");
@@ -706,9 +963,14 @@ function App() {
     setLoading(true);
     try {
       const result = await api(`/api/discover?type=${encodeURIComponent(type)}`);
-      setItems(result.items?.length ? mergeMedia([...result.items, ...DEMO_ITEMS]) : DEMO_ITEMS);
+      setItems(result.items?.length ? mergeMedia(result.items) : DEMO_ITEMS);
       setProviders(result.providers || []);
-      setHealth((old) => ({ ...old, tmdbConfigured: Boolean(result.tmdbConfigured) }));
+      setHealth((old) => ({
+        ...old,
+        tmdbConfigured: Boolean(result.tmdbConfigured),
+        ...(result.omdbConfigured !== undefined ? { omdbConfigured: Boolean(result.omdbConfigured) } : {}),
+        ...(result.comicVineConfigured !== undefined ? { comicVineConfigured: Boolean(result.comicVineConfigured) } : {})
+      }));
     } catch {
       setItems(DEMO_ITEMS);
       setProviders([{ id: "api", available: false, count: 0, message: "API server is offline." }]);
@@ -998,7 +1260,7 @@ function App() {
       })
       .slice(0, 5);
   }, [schedule, personalPremieres, library, upcomingMode]);
-  const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || DEMO_ITEMS[0], [items]);
+  const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || library[0] || DEMO_ITEMS[0], [items, library]);
   const goTo = (view) => { if (view === "news") setNewsInitialType("all"); setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
   const onSearch = (event) => { event.preventDefault(); executeSearch(query); };
 

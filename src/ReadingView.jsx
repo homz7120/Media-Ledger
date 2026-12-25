@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { BookOpen, ExternalLink, Search, RotateCcw } from "lucide-react";
+import { BookOpen, ExternalLink, Search, RotateCcw, Star } from "lucide-react";
 import { READING_SOURCES, PUBLICATION_LABELS, publicationLabel } from "./readingSources.js";
+import { getRatingBadge } from "./mediaDetails.js";
 
 export default function ReadingView({ type = "manga", lang, library, onOpen, onNews }) {
   const isComic = type === "comic";
@@ -50,15 +51,21 @@ export default function ReadingView({ type = "manga", lang, library, onOpen, onN
       </section>}
       {loading ? <p role="status">{ar ? "جارٍ التحميل…" : "Loading…"}</p> : error ? <p role="alert">{ar ? "المصدر غير متاح الآن. أعد المحاولة." : "This source is unavailable. Please retry."}</p> : <>
         {!data?.items?.length && <p className="hub-empty">{ar ? "لا توجد نتائج مطابقة لهذه اللغة والفلاتر." : "No results match this language and filters."}</p>}
-        {tab === "catalog" ? <div className="reading-grid">{(data?.items || []).map((item) => <article className="reading-card" key={item.id}>
-          <button type="button" className="reading-open" onClick={() => onOpen(item)}>
-            {item.poster ? <img src={item.poster} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <span className="reading-cover-placeholder"><BookOpen size={36} /></span>}
-            <h2>{item.title}</h2>
-          </button><span className={`publication-badge ${item.status}`}>{publicationLabel(item.status, lang)}</span>
-          <p>{String(item.overview || "").replace(/<[^>]*>/g, " ").slice(0, 140)}</p>
-          <small>{data.source}{item.year ? ` · ${item.year}` : ""}</small>
-          {item.url && <a className="text-action" href={item.url} target="_blank" rel="noreferrer">{ar ? "المصدر" : "Source"} <ExternalLink size={12} /></a>}
-        </article>)}</div> : <div className="chapter-list">{(data?.items || []).map((item) => <a className="reading-plan-row" key={item.id} href={item.url} target="_blank" rel="noreferrer"><span><b>{item.title}</b><small>{item.chapter ? `${ar ? "الفصل" : "Chapter"} ${item.chapter}` : (ar ? "تحديث الموقع" : "Site update")} · {item.language}</small></span><time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleString(ar ? "ar" : "en")}</time><ExternalLink size={14} /></a>)}</div>}
+        {tab === "catalog" ? <div className="reading-grid">{(data?.items || []).map((item) => {
+          const badge = getRatingBadge(item);
+          return <article className="reading-card" key={item.id}>
+            <button type="button" className="reading-open" onClick={() => onOpen(item)}>
+              <span className="reading-cover-wrap">
+                {item.poster ? <img src={item.poster} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <span className="reading-cover-placeholder"><BookOpen size={36} /></span>}
+                {badge && <span className={`poster-rating ${badge.source ? `poster-rating-${badge.source.toLowerCase()}` : ""}`}><Star size={11} fill="currentColor" />{badge.source && <b className="poster-rating-src">{badge.source}</b>}<span>{badge.scoreText}</span></span>}
+              </span>
+              <h2>{item.title}</h2>
+            </button><span className={`publication-badge ${item.status}`}>{publicationLabel(item.status, lang)}</span>
+            <p>{String(item.overview || "").replace(/<[^>]*>/g, " ").slice(0, 140)}</p>
+            <small>{data.source}{item.year ? ` · ${item.year}` : ""}</small>
+            {item.url && <a className="text-action" href={item.url} target="_blank" rel="noreferrer">{ar ? "المصدر" : "Source"} <ExternalLink size={12} /></a>}
+          </article>;
+        })}</div> : <div className="chapter-list">{(data?.items || []).map((item) => <a className="reading-plan-row" key={item.id} href={item.url} target="_blank" rel="noreferrer"><span><b>{item.title}</b><small>{item.chapter ? `${ar ? "الفصل" : "Chapter"} ${item.chapter}` : (ar ? "تحديث الموقع" : "Site update")} · {item.language}</small></span><time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleString(ar ? "ar" : "en")}</time><ExternalLink size={14} /></a>)}</div>}
       </>}
       <button className="button button-secondary" type="button" onClick={onNews}>{isComic ? (ar ? "أخبار الكوميكس" : "Comics news") : (ar ? "أخبار المانجا والعودة من التوقف" : "Manga news & hiatus returns")}</button>
     </>}
