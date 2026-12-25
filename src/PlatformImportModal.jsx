@@ -220,7 +220,7 @@ function parseImportedFileText(filename, text) {
   return { platform, items };
 }
 
-export default function PlatformImportModal({ lang, onImportItems, onOpenStremio, onClose }) {
+export default function PlatformImportModal({ lang, onImportItems, onOpenStremio, onOpenLiveSearch, onClose }) {
   const isAr = lang === "ar";
   const [tab, setTab] = useState("anilist");
   const [anilistUser, setAnilistUser] = useState(() => localStorage.getItem(ANILIST_USER_KEY) || "");
@@ -300,6 +300,22 @@ export default function PlatformImportModal({ lang, onImportItems, onOpenStremio
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close"><X size={19} /></button>
         </div>
+
+        {onOpenLiveSearch && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginTop: "12px", padding: "10px 12px", borderRadius: "10px", background: "rgba(124,92,255,0.12)", border: "1px solid rgba(124,92,255,0.35)" }}>
+            <span style={{ fontSize: "0.8rem" }}>
+              {isAr ? "تبحث عن عمل واحد مفقود؟ اجلبه مباشرة من Jikan / TMDB / Comic Vine." : "Looking for one missing title? Fetch it live from Jikan, TMDB, or Comic Vine."}
+            </span>
+            <button
+              type="button"
+              className="button button-primary button-sm"
+              onClick={() => { onClose(); onOpenLiveSearch(); }}
+            >
+              <Sparkles size={13} />
+              <span>{isAr ? "بحث وإضافة مباشرة" : "Live API Lookup"}</span>
+            </button>
+          </div>
+        )}
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px", marginBottom: "16px" }}>
           <button

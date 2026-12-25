@@ -1,0 +1,57 @@
+name: Periodic Media Catalog Sync
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Trigger live backend sync webhook (if configured)
+        if: ${{ secrets.SYNC_WEBHOOK_URL != '' }}
+        env:
+          SYNC_WEBHOOK_URL: ${{ secrets.SYNC_WEBHOOK_URL }}
+          SYNC_CRON_SECRET: ${{ secrets.SYNC_CRON_SECRET }}
+        run: |
+          if [ -n "$SYNC_CRON_SECRET" ]; then
+            curl -fsSL -X POST "$SYNC_WEBHOOK_URL" \
+              -H "Authorization: Bearer $SYNC_CRON_SECRET" \
+              -H "Content-Type: application/json" \
+              -d '{"includeNewReleases":true}'
+          else
+            echo "Skipping webhook call: SYNC_CRON_SECRET is not set."
+          fi
+
+      - name: Run standalone catalog sync script
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_ACCESS_TOKEN: ${{ secrets.TMDB_ACCESS_TOKEN }}
+          OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+          COMICVINE_API_KEY: ${{ secrets.COMICVINE_API_KEY }}
+          SYNC_BATCH_SIZE: "20"
+        run: node scripts/syncCatalog.js
+
+      - name: Upload catalog snapshot artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-catalog-snapshot
+          path: data/auto-catalog.json
+          if-no-files-found: ignore
+          retention-days: 14

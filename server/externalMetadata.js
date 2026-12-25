@@ -3,6 +3,7 @@ import {
   isPlaceholderOverview,
   normalizeYouTubeTrailer
 } from "../src/mediaDetails.js";
+import { extractExternalIds } from "../src/externalIds.js";
 
 const DEFAULT_UA = "MediaLedger/3.0 (https://github.com/homz7120/Media-Ledger)";
 
@@ -60,8 +61,16 @@ export function createJikanLimiter({
   };
 }
 
+export function createComicVineLimiter({
+  minIntervalMs = 1000,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+} = {}) {
+  return createJikanLimiter({ minIntervalMs, sleep });
+}
+
 export const defaultMetadataCache = createMetadataCache();
 export const defaultJikanLimiter = createJikanLimiter();
+export const defaultComicVineLimiter = createComicVineLimiter();
 
 function makeError(message, status = 502) {
   const err = new Error(message);
@@ -145,6 +154,7 @@ export function normalizeJikanAnime(anime) {
   return {
     id: `jikan-${anime.mal_id}`,
     sourceId: String(anime.mal_id),
+    mal_id: String(anime.mal_id),
     provider: "jikan",
     mediaType: "anime",
     title,
@@ -195,6 +205,7 @@ export function normalizeJikanManga(manga) {
   return {
     id: `jikan-manga:${manga.mal_id}`,
     sourceId: String(manga.mal_id),
+    mal_id: String(manga.mal_id),
     provider: "jikan-manga",
     source: "jikan-manga",
     mediaType: "manga",
@@ -354,8 +365,10 @@ export async function fetchOMDbMetadata({
       const plot = data.Plot && data.Plot !== "N/A" ? cleanSynopsisText(data.Plot) : "";
       const votesNum = parseInt(String(data.imdbVotes || "").replace(/,/g, ""), 10);
 
+      const resolvedImdb = data.imdbID && data.imdbID !== "N/A" ? data.imdbID : cleanImdb;
       return {
-        imdbId: data.imdbID && data.imdbID !== "N/A" ? data.imdbID : cleanImdb,
+        imdbId: resolvedImdb,
+        imdb_id: resolvedImdb,
         imdbRating,
         imdbVotes: Number.isFinite(votesNum) && votesNum > 0 ? votesNum : 0,
         fullPlot: plot,
@@ -376,6 +389,7 @@ export function normalizeComicVineVolume(v) {
   return {
     id: `comicvine:${v.id}`,
     sourceId: String(v.id),
+    comicvine_id: String(v.id),
     provider: "comicvine",
     source: "comicvine",
     mediaType: "comic",
@@ -400,7 +414,13 @@ export function normalizeComicVineVolume(v) {
 
 export async function searchComicVineVolumes(
   query = "",
-  { apiKey = "", limit = 16, fetchImpl = globalThis.fetch, cache = defaultMetadataCache } = {}
+  {
+    apiKey = "",
+    limit = 16,
+    fetchImpl = globalThis.fetch,
+    cache = defaultMetadataCache,
+    limiter = defaultComicVineLimiter
+  } = {}
 ) {
   const key = String(apiKey || "").trim();
   if (!key) return [];
@@ -408,31 +428,37 @@ export async function searchComicVineVolumes(
   const cacheKey = `comicvine:search:${normMatchText(q)}:${limit}`;
   return cache.getOrLoad(
     cacheKey,
-    async () => {
-      const url = new URL("https://comicvine.gamespot.com/api/volumes/");
-      url.searchParams.set("api_key", key);
-      url.searchParams.set("format", "json");
-      url.searchParams.set("limit", String(limit));
-      url.searchParams.set(
-        "field_list",
-        "id,name,start_year,deck,description,image,publisher,count_of_issues,site_detail_url"
-      );
-      if (q) {
-        url.searchParams.set("filter", `name:${q}`);
-      } else {
-        url.searchParams.set("sort", "count_of_issues:desc");
-      }
-      const data = await fetchJson(url.href, { fetchImpl });
-      if (!data || data.status_code !== 1 || !Array.isArray(data.results)) return [];
-      return data.results.map(normalizeComicVineVolume).filter(Boolean);
-    },
+    () =>
+      limiter(async () => {
+        const url = new URL("https://comicvine.gamespot.com/api/volumes/");
+        url.searchParams.set("api_key", key);
+        url.searchParams.set("format", "json");
+        url.searchParams.set("limit", String(limit));
+        url.searchParams.set(
+          "field_list",
+          "id,name,start_year,deck,description,image,publisher,count_of_issues,site_detail_url"
+        );
+        if (q) {
+          url.searchParams.set("filter", `name:${q}`);
+        } else {
+          url.searchParams.set("sort", "count_of_issues:desc");
+        }
+        const data = await fetchJson(url.href, { fetchImpl });
+        if (!data || data.status_code !== 1 || !Array.isArray(data.results)) return [];
+        return data.results.map(normalizeComicVineVolume).filter(Boolean);
+      }),
     30 * 60 * 1000
   );
 }
 
 export async function fetchComicVineVolumeById(
   volumeId,
-  { apiKey = "", fetchImpl = globalThis.fetch, cache = defaultMetadataCache } = {}
+  {
+    apiKey = "",
+    fetchImpl = globalThis.fetch,
+    cache = defaultMetadataCache,
+    limiter = defaultComicVineLimiter
+  } = {}
 ) {
   const key = String(apiKey || "").trim();
   const id = String(volumeId || "").trim();
@@ -440,18 +466,19 @@ export async function fetchComicVineVolumeById(
   const cacheKey = `comicvine:vol:${id}`;
   return cache.getOrLoad(
     cacheKey,
-    async () => {
-      const url = new URL(`https://comicvine.gamespot.com/api/volume/4050-${id}/`);
-      url.searchParams.set("api_key", key);
-      url.searchParams.set("format", "json");
-      url.searchParams.set(
-        "field_list",
-        "id,name,start_year,deck,description,image,publisher,count_of_issues,site_detail_url"
-      );
-      const data = await fetchJson(url.href, { fetchImpl });
-      if (!data || data.status_code !== 1 || !data.results) return null;
-      return normalizeComicVineVolume(data.results);
-    },
+    () =>
+      limiter(async () => {
+        const url = new URL(`https://comicvine.gamespot.com/api/volume/4050-${id}/`);
+        url.searchParams.set("api_key", key);
+        url.searchParams.set("format", "json");
+        url.searchParams.set(
+          "field_list",
+          "id,name,start_year,deck,description,image,publisher,count_of_issues,site_detail_url"
+        );
+        const data = await fetchJson(url.href, { fetchImpl });
+        if (!data || data.status_code !== 1 || !data.results) return null;
+        return normalizeComicVineVolume(data.results);
+      }),
     30 * 60 * 1000
   );
 }
@@ -484,6 +511,11 @@ export async function resolveExternalMetadata(
     year = "",
     provider = "",
     sourceId = "",
+    mal_id: inputMalId = "",
+    tmdb_id: inputTmdbId = "",
+    imdb_id: inputImdbId = "",
+    imdbId: inputImdbIdAlt = "",
+    comicvine_id: inputComicVineId = "",
     lang = "en"
   } = {},
   {
@@ -493,21 +525,29 @@ export async function resolveExternalMetadata(
     comicVineApiKey = "",
     fetchImpl = globalThis.fetch,
     cache = defaultMetadataCache,
-    limiter = defaultJikanLimiter
+    limiter = defaultJikanLimiter,
+    comicVineLimiter = defaultComicVineLimiter
   } = {}
 ) {
   const providersUsed = [];
   const enriched = {};
   const idStr = String(id || "");
+  const knownIds = extractExternalIds({
+    id,
+    provider,
+    sourceId,
+    mediaType,
+    mal_id: inputMalId,
+    tmdb_id: inputTmdbId,
+    imdb_id: inputImdbId || inputImdbIdAlt,
+    comicvine_id: inputComicVineId
+  });
 
   if (mediaType === "anime") {
-    const malMatch =
-      idStr.match(/^jikan-(\d+)$/) ||
-      (provider === "jikan" && /^\d+$/.test(String(sourceId)) ? [null, String(sourceId)] : null);
     try {
       let animeData = null;
-      if (malMatch?.[1]) {
-        const res = await jikanFetch(`/anime/${malMatch[1]}/full`, { fetchImpl, cache, limiter });
+      if (knownIds.mal_id) {
+        const res = await jikanFetch(`/anime/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter });
         animeData = res?.data || null;
       } else {
         const firstQuery = String(originalTitle || title || "").trim();
@@ -534,6 +574,7 @@ export async function resolveExternalMetadata(
         if (norm) {
           providersUsed.push("jikan");
           Object.assign(enriched, {
+            mal_id: norm.mal_id,
             rating: norm.rating,
             malScore: norm.malScore,
             ratingSource: norm.ratingSource,
@@ -564,13 +605,10 @@ export async function resolveExternalMetadata(
   }
 
   if (mediaType === "manga") {
-    const malMatch =
-      idStr.match(/^(?:jikan-manga|mal-manga):(\d+)$/) ||
-      (provider === "jikan-manga" && /^\d+$/.test(String(sourceId)) ? [null, String(sourceId)] : null);
     try {
       let mangaData = null;
-      if (malMatch?.[1]) {
-        const res = await jikanFetch(`/manga/${malMatch[1]}/full`, { fetchImpl, cache, limiter });
+      if (knownIds.mal_id) {
+        const res = await jikanFetch(`/manga/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter });
         mangaData = res?.data || null;
       } else {
         const q = String(title || originalTitle || "").trim();
@@ -588,6 +626,7 @@ export async function resolveExternalMetadata(
         if (norm) {
           providersUsed.push("jikan-manga");
           Object.assign(enriched, {
+            mal_id: norm.mal_id,
             rating: norm.rating,
             malScore: norm.malScore,
             ratingSource: norm.ratingSource,
@@ -616,12 +655,8 @@ export async function resolveExternalMetadata(
 
   if (mediaType === "movie" || mediaType === "tv") {
     const tmdbType = mediaType === "movie" ? "movie" : "tv";
-    const tmdbIdMatch =
-      idStr.match(/^tmdb-(?:movie|tv)-(\d+)$/) ||
-      (provider === "tmdb" && /^\d+$/.test(String(sourceId)) ? [null, String(sourceId)] : null);
-    let tmdbId = tmdbIdMatch?.[1] || "";
-    const imdbIdMatch = idStr.match(/(tt\d{6,10})/);
-    let imdbId = imdbIdMatch?.[1] || "";
+    let tmdbId = knownIds.tmdb_id || "";
+    let imdbId = knownIds.imdb_id || "";
     let tmdbDetails = null;
     let tvmazeRating = null;
 
@@ -685,6 +720,7 @@ export async function resolveExternalMetadata(
       else if (tmdbDetails.imdb_id) imdbId = tmdbDetails.imdb_id;
 
       Object.assign(enriched, {
+        tmdb_id: String(tmdbId),
         tmdbRating,
         rating: tmdbRating,
         ratingSource: tmdbRating ? "TMDB" : "",
@@ -694,6 +730,7 @@ export async function resolveExternalMetadata(
         tagline: tmdbDetails.tagline || "",
         trailer: pickBestTMDBTrailer(tmdbDetails.videos?.results || []),
         imdbId,
+        ...(imdbId ? { imdb_id: String(imdbId).toLowerCase() } : {}),
         poster: tmdbDetails.poster_path ? `https://image.tmdb.org/t/p/w500${tmdbDetails.poster_path}` : undefined,
         backdrop: tmdbDetails.backdrop_path ? `https://image.tmdb.org/t/p/w1280${tmdbDetails.backdrop_path}` : undefined,
         genres: Array.isArray(tmdbDetails.genres) ? tmdbDetails.genres.map((g) => g.name).filter(Boolean) : undefined,
@@ -725,6 +762,10 @@ export async function resolveExternalMetadata(
           const rawTvScore = Number(show.rating?.average);
           tvmazeRating = Number.isFinite(rawTvScore) && rawTvScore > 0 ? Number(rawTvScore.toFixed(1)) : null;
           if (!imdbId && show.externals?.imdb) imdbId = show.externals.imdb;
+          if (imdbId) {
+            enriched.imdbId = imdbId;
+            enriched.imdb_id = String(imdbId).toLowerCase();
+          }
           const summary = cleanSynopsisText(show.summary || "");
           if (summary) enriched.overview = summary;
           if (tvmazeRating) {
@@ -758,7 +799,10 @@ export async function resolveExternalMetadata(
         });
         if (omdb) {
           providersUsed.push("omdb");
-          if (omdb.imdbId) enriched.imdbId = omdb.imdbId;
+          if (omdb.imdbId) {
+            enriched.imdbId = omdb.imdbId;
+            enriched.imdb_id = String(omdb.imdbId).toLowerCase();
+          }
           if (omdb.imdbRating) {
             enriched.imdbRating = omdb.imdbRating;
             enriched.rating = omdb.imdbRating;
@@ -780,25 +824,24 @@ export async function resolveExternalMetadata(
   }
 
   if (mediaType === "comic") {
-    const cvMatch =
-      idStr.match(/^comicvine:(\d+)$/) ||
-      (provider === "comicvine" && /^\d+$/.test(String(sourceId)) ? [null, String(sourceId)] : null);
     let foundComicVine = null;
 
     if (comicVineApiKey) {
       try {
-        if (cvMatch?.[1]) {
-          foundComicVine = await fetchComicVineVolumeById(cvMatch[1], {
+        if (knownIds.comicvine_id) {
+          foundComicVine = await fetchComicVineVolumeById(knownIds.comicvine_id, {
             apiKey: comicVineApiKey,
             fetchImpl,
-            cache
+            cache,
+            limiter: comicVineLimiter
           });
         } else if (title) {
           const results = await searchComicVineVolumes(title, {
             apiKey: comicVineApiKey,
             limit: 8,
             fetchImpl,
-            cache
+            cache,
+            limiter: comicVineLimiter
           });
           foundComicVine = pickBestTitleMatch(results, { title, originalTitle, year });
         }
@@ -810,6 +853,7 @@ export async function resolveExternalMetadata(
     if (foundComicVine) {
       providersUsed.push("comicvine");
       Object.assign(enriched, {
+        comicvine_id: foundComicVine.comicvine_id,
         deck: foundComicVine.deck,
         description: foundComicVine.description,
         overview: foundComicVine.deck || foundComicVine.description || "",

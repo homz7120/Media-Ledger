@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
   Activity, ArrowUpRight, Check, Cloud, Download, EyeOff, Globe, HelpCircle,
-  Palette, RotateCcw, Settings2, ShieldCheck, Sliders, Trash2, Tv, Upload, X
+  Palette, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Sliders, Trash2, Tv, Upload, X
 } from "lucide-react";
 
 const ACCENT_PRESETS = [
@@ -24,6 +24,10 @@ export default function SettingsModal({
   onOpenCloud,
   onOpenImport,
   onOpenStremio,
+  onOpenLiveSearch,
+  syncing = false,
+  syncStatus = null,
+  onSyncNow,
   onStartTour,
   exportLibrary,
   importLibrary,
@@ -213,6 +217,50 @@ export default function SettingsModal({
                 </span>
               </div>
             ))}
+            <div className="sync-status-card">
+              <div className="sync-status-head">
+                <b>{isAr ? "المزامنة والتحديث التلقائي للبيانات" : "Automatic Sync & Metadata Refresh"}</b>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {onOpenLiveSearch && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-sm"
+                      onClick={() => { onClose(); onOpenLiveSearch(); }}
+                    >
+                      <Search size={13} />
+                      <span>{isAr ? "جلب عمل مفقود" : "Live Lookup"}</span>
+                    </button>
+                  )}
+                  {onSyncNow && (
+                    <button
+                      type="button"
+                      className="button button-primary button-sm"
+                      disabled={syncing}
+                      onClick={onSyncNow}
+                    >
+                      <RefreshCw size={13} className={syncing ? "spin" : ""} />
+                      <span>{syncing ? (isAr ? "جارٍ المزامنة…" : "Syncing…") : (isAr ? "مزامنة / تحديث البيانات" : "Sync / Refresh Data")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="sync-status-meta" style={{ margin: 0 }}>
+                {syncStatus?.lastSyncAt
+                  ? `${isAr ? "آخر مزامنة:" : "Last synced:"} ${new Date(syncStatus.lastSyncAt).toLocaleString(isAr ? "ar" : "en")}`
+                  : (isAr ? "لم تتم مزامنة الكتالوج التلقائي بعد." : "Auto-catalog has not been synced yet.")}
+                {syncStatus?.autoSyncIntervalHours > 0
+                  ? ` · ${isAr ? `تلقائي كل ${syncStatus.autoSyncIntervalHours} ساعة` : `Auto every ${syncStatus.autoSyncIntervalHours}h`}`
+                  : ""}
+              </p>
+              {syncStatus?.lastSyncStats && (
+                <div className="sync-stats-row">
+                  <span className="sync-stat-pill">+{syncStatus.lastSyncStats.discoveredAdded || 0} {isAr ? "جديد" : "new"}</span>
+                  <span className="sync-stat-pill">{syncStatus.lastSyncStats.ratingsUpdated || 0} {isAr ? "تقييم محدّث" : "ratings"}</span>
+                  <span className="sync-stat-pill">{syncStatus.lastSyncStats.trailersFilled || 0} {isAr ? "إعلان مضاف" : "trailers"}</span>
+                  <span className="sync-stat-pill">{syncStatus.lastSyncStats.duplicatesSkipped || 0} {isAr ? "مكرر تم تخطيه" : "dupes skipped"}</span>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

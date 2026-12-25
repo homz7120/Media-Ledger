@@ -3,7 +3,7 @@ import {
   Activity, BarChart3, BookmarkPlus, BookMarked, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   Clapperboard, Clock3, Cloud, Compass, Download, Eye, EyeOff, Film, Flame, Github, Globe, HelpCircle,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
-  Play, Plus, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
+  Play, Plus, PlusCircle, RefreshCw, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
   Telescope, CalendarClock, ShieldCheck, Bookmark, MonitorPlay, WandSparkles
 } from "lucide-react";
@@ -14,6 +14,7 @@ import CloudSaveModal from "./CloudSaveModal.jsx";
 import StremioCanvasModal from "./StremioCanvasModal.jsx";
 import PublicAuthGate from "./PublicAuthGate.jsx";
 import PlatformImportModal from "./PlatformImportModal.jsx";
+import UnifiedSearchModal from "./UnifiedSearchModal.jsx";
 import OnboardingTour from "./OnboardingTour.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
 import YouTubeView from "./YouTubeView.jsx";
@@ -21,6 +22,13 @@ import ReadingView from "./ReadingView.jsx";
 import MediaNewsView from "./MediaNewsView.jsx";
 import { publicationLabel } from "./readingSources.js";
 import { getRatingBadge, getSecondaryRatingBadges, splitSynopsisAndSpoilers } from "./mediaDetails.js";
+import {
+  dedupeByExternalIds,
+  findDuplicateEntry,
+  getExternalIdKeys,
+  mergeMediaRecord,
+  withExternalIds
+} from "./externalIds.js";
 import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
@@ -40,14 +48,7 @@ const clientMetadataCache = new Map();
 const safeJson = (value, fallback) => {
   try { return JSON.parse(value) ?? fallback; } catch { return fallback; }
 };
-const mergeMedia = (items) => {
-  const byKey = new Map();
-  for (const item of items || []) {
-    if (!item?.id || !item?.title) continue;
-    if (!byKey.has(item.id)) byKey.set(item.id, item);
-  }
-  return [...byKey.values()];
-};
+const mergeMedia = (items) => dedupeByExternalIds((items || []).filter((item) => item?.id && item?.title));
 
 const dateLabel = (value, options = { month: "short", day: "numeric", year: "numeric" }) => {
   if (!value) return "Date TBA";
@@ -312,6 +313,10 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
       year: item?.year || "",
       provider: item?.provider || "",
       sourceId: item?.sourceId || "",
+      mal_id: item?.mal_id || "",
+      tmdb_id: item?.tmdb_id || "",
+      imdb_id: item?.imdb_id || item?.imdbId || "",
+      comicvine_id: item?.comicvine_id || "",
       lang
     });
     fetch(`/api/metadata?${params}`, {
@@ -627,6 +632,9 @@ function App() {
   const [cloudOpen, setCloudOpen] = useState(false);
   const [stremioOpen, setStremioOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [unifiedSearchOpen, setUnifiedSearchOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState(null);
   const [tourOpen, setTourOpen] = useState(false);
   const [stremioDiff, setStremioDiff] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -769,16 +777,18 @@ function App() {
     let updatedCount = 0;
     setLibrary((prev) => {
       const next = [...prev];
-      for (const item of importedItems) {
+      for (const rawItem of importedItems) {
+        const item = withExternalIds(rawItem);
         const key = norm(item.title);
         if (!key) continue;
-        const idx = next.findIndex((x) => x.id === item.id || norm(x.title) === key);
+        const extMatch = findDuplicateEntry(next, item);
+        const idx = extMatch ? next.indexOf(extMatch) : next.findIndex((x) => norm(x.title) === key && (!item.mediaType || !x.mediaType || x.mediaType === item.mediaType));
         if (idx >= 0) {
           const existing = next[idx];
           const newEp = Math.max(Number(existing.currentEpisode || 0), Number(item.currentEpisode || 0));
           const newTotal = Math.max(Number(existing.totalEpisodes || 0), Number(item.totalEpisodes || 0), newEp);
           next[idx] = {
-            ...existing,
+            ...mergeMediaRecord(existing, item, { preserveUserFields: true }),
             currentEpisode: newEp,
             totalEpisodes: newTotal,
             poster: existing.poster || item.poster || "",
@@ -1037,27 +1047,149 @@ function App() {
   }, [library, cloudHydrated, setLibrary]);
   useEffect(() => { if (activeNav === "schedule") loadSchedule(); }, [activeNav, loadSchedule]);
 
+  useEffect(() => {
+    if (!cloudUser) return;
+    fetch("/api/sync/status", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setSyncStatus(d); })
+      .catch(() => {});
+  }, [cloudUser]);
+
   const libraryById = useMemo(() => new Map(library.map((entry) => [entry.id, entry])), [library]);
-  const getLibraryEntry = (item) => libraryById.get(item?.id);
+  const libraryExternalIndex = useMemo(() => {
+    const map = new Map();
+    for (const entry of library) {
+      for (const key of getExternalIdKeys(entry)) {
+        if (!map.has(key)) map.set(key, entry);
+      }
+    }
+    return map;
+  }, [library]);
+
+  const getLibraryEntry = useCallback((item) => {
+    if (!item) return undefined;
+    const direct = libraryById.get(item.id);
+    if (direct) return direct;
+    for (const key of getExternalIdKeys(item)) {
+      const found = libraryExternalIndex.get(key);
+      if (found) return found;
+    }
+    return undefined;
+  }, [libraryById, libraryExternalIndex]);
+
   const addOrUpdate = useCallback((item, values = {}) => {
+    const normalized = withExternalIds(item);
     setLibrary((current) => {
-      const old = current.find((entry) => entry.id === item.id);
-      const next = { ...item, ...(old || {}), ...values, id: item.id, updatedAt: new Date().toISOString(), addedAt: old?.addedAt || new Date().toISOString() };
-      const target = current.filter((entry) => entry.id !== item.id);
+      const old = findDuplicateEntry(current, normalized);
+      const nowIso = new Date().toISOString();
+      const base = old
+        ? mergeMediaRecord(old, normalized, { preserveUserFields: true })
+        : normalized;
+      const next = {
+        ...base,
+        ...values,
+        id: old?.id || normalized.id,
+        updatedAt: nowIso,
+        addedAt: old?.addedAt || nowIso
+      };
+      const target = old ? current.filter((entry) => entry.id !== old.id) : current.filter((entry) => entry.id !== normalized.id);
       return [next, ...target];
     });
     setToast(lang === "ar" ? `تم حفظ "${item.title}" في مكتبتك` : `${item.title} saved to your library`);
   }, [lang, setLibrary]);
 
   const quickAdd = useCallback((item) => {
-    const current = library.find((entry) => entry.id === item.id);
+    const current = findDuplicateEntry(library, item);
     if (current) {
-      setLibrary((entries) => entries.filter((entry) => entry.id !== item.id));
+      setLibrary((entries) => entries.filter((entry) => entry.id !== current.id));
       setToast(lang === "ar" ? `تمت إزالة "${item.title}" من مكتبتك` : `${item.title} removed from your library`);
     } else {
       addOrUpdate(item, { watchStatus: "planned", currentEpisode: 0, userScore: 0, notes: "", totalEpisodes: item.episodes || 0 });
     }
   }, [library, addOrUpdate, lang, setLibrary]);
+
+  const handleOneClickLiveAdd = useCallback(async (rawItem, watchStatus = "planned") => {
+    const item = withExternalIds(rawItem);
+    const totalEp = Number(item.episodes || 0) || 0;
+    const currentEp = watchStatus === "completed" && totalEp > 0 ? totalEp : 0;
+    addOrUpdate(item, {
+      watchStatus,
+      currentEpisode: currentEp,
+      totalEpisodes: totalEp,
+      userScore: 0,
+      notes: ""
+    });
+    setItems((prev) => mergeMedia([item, ...prev]));
+    try {
+      const res = await fetch("/api/catalog/add", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ item })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.item) {
+        const enriched = withExternalIds(data.item);
+        setLibrary((curr) => {
+          const match = findDuplicateEntry(curr, enriched);
+          if (!match) return curr;
+          return curr.map((entry) =>
+            entry.id === match.id
+              ? mergeMediaRecord(entry, enriched, { preserveUserFields: true })
+              : entry
+          );
+        });
+        setItems((prev) => mergeMedia([enriched, ...prev]));
+      }
+    } catch {
+      // background catalog enrichment failed silently; user's library entry is already saved
+    }
+  }, [addOrUpdate, setLibrary]);
+
+  const handleSyncNow = useCallback(async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ library, includeNewReleases: true })
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result?.error || (lang === "ar" ? "تعذرت المزامنة." : "Sync failed."));
+
+      if (Array.isArray(result.updatedLibrary)) {
+        setLibrary((curr) => {
+          const dedupedCurr = dedupeByExternalIds(curr, { preserveUserFields: true });
+          return dedupedCurr.map((entry) => {
+            const refreshed = findDuplicateEntry(result.updatedLibrary, entry);
+            return refreshed ? mergeMediaRecord(entry, refreshed, { preserveUserFields: true }) : entry;
+          });
+        });
+      }
+      if (Array.isArray(result.catalogItems) && result.catalogItems.length) {
+        setItems((prev) => mergeMedia([...result.catalogItems, ...prev]));
+      }
+      clientMetadataCache.clear();
+      setSyncStatus({
+        lastSyncAt: result.syncedAt || new Date().toISOString(),
+        lastSyncStats: result.stats || null,
+        catalogCount: result.stats?.catalogCount ?? (result.catalogItems?.length || 0),
+        autoSyncIntervalHours: syncStatus?.autoSyncIntervalHours ?? 12
+      });
+      const s = result.stats || {};
+      setToast(
+        lang === "ar"
+          ? `تمت المزامنة: +${s.discoveredAdded || 0} جديد، ${s.ratingsUpdated || 0} تقييم، ${s.trailersFilled || 0} إعلان`
+          : `Synced: +${s.discoveredAdded || 0} new, ${s.ratingsUpdated || 0} ratings, ${s.trailersFilled || 0} trailers`
+      );
+    } catch (err) {
+      setToast(err?.message || (lang === "ar" ? "تعذرت مزامنة البيانات." : "Could not sync data."));
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, library, lang, setLibrary, syncStatus?.autoSyncIntervalHours]);
 
   const removeItem = (item) => {
     setLibrary((current) => current.filter((entry) => entry.id !== item.id));
@@ -1066,7 +1198,7 @@ function App() {
   };
 
   const updateProgress = (item, progress) => {
-    const current = library.find((entry) => entry.id === item.id);
+    const current = findDuplicateEntry(library, item);
     addOrUpdate(item, { watchStatus: current?.watchStatus || "watching", currentEpisode: progress, userScore: current?.userScore || 0, notes: current?.notes || "", totalEpisodes: item.episodes || current?.totalEpisodes || 0 });
   };
 
@@ -1504,6 +1636,28 @@ function App() {
             <button
               className="button button-secondary"
               type="button"
+              onClick={() => setUnifiedSearchOpen(true)}
+              aria-label={lang === "ar" ? "جلب عمل مفقود" : "Fetch missing title"}
+              style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+            >
+              <PlusCircle size={15} />
+              <span>{lang === "ar" ? "جلب عمل" : "Fetch Title"}</span>
+            </button>
+            <button
+              className="button button-secondary"
+              type="button"
+              disabled={syncing}
+              onClick={handleSyncNow}
+              aria-label={lang === "ar" ? "مزامنة البيانات" : "Sync / Refresh Data"}
+              title={lang === "ar" ? "تحديث التقييمات والإعلانات وجلب الأعمال الجديدة" : "Refresh ratings, trailers & discover new releases"}
+              style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+            >
+              <RefreshCw size={14} className={syncing ? "spin" : ""} />
+              <span>{syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة" : "Sync Data")}</span>
+            </button>
+            <button
+              className="button button-secondary"
+              type="button"
               onClick={() => setImportOpen(true)}
               aria-label="Import from platforms"
               style={{ padding: "8px 13px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
@@ -1711,7 +1865,10 @@ function App() {
           {activeNav === "discover" && <div className="page-view">
             <div className="page-heading-block">
               <div><p className="eyebrow"><Compass size={13} /> {t(lang, "discoverEyebrow")}</p><h1>{t(lang, "discoverTitle")}<span>.</span></h1><p className="welcome-sub">{t(lang, "discoverSub")}</p></div>
-              <div className="discover-heading-art"><Telescope size={28} /><span>THE POSSIBILITIES ARE ENDLESS</span></div>
+              <div className="library-header-actions">
+                <button className="button button-secondary" type="button" disabled={syncing} onClick={handleSyncNow}><RefreshCw size={14} className={syncing ? "spin" : ""} /> {syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة البيانات" : "Sync Data")}</button>
+                <button className="button button-primary" type="button" onClick={() => setUnifiedSearchOpen(true)}><PlusCircle size={15} /> {lang === "ar" ? "بحث وإضافة مباشرة" : "Live API Lookup"}</button>
+              </div>
             </div>
             <div className="discover-tools">
               <div className="category-tabs">
@@ -1738,7 +1895,7 @@ function App() {
               <div className="library-header-actions">
                 <button className="button button-secondary" type="button" onClick={() => setAssistantOpen(true)}><Sparkles size={15} /> {t(lang, "processWithAI")}</button>
                 <button className="button button-secondary" type="button" onClick={exportLibrary}><Download size={15} /> {t(lang, "exportBtn")}</button>
-                <button className="button button-primary" type="button" onClick={() => goTo("discover")}><Plus size={16} /> {t(lang, "addTitleBtn")}</button>
+                <button className="button button-primary" type="button" onClick={() => setUnifiedSearchOpen(true)}><Plus size={16} /> {t(lang, "addTitleBtn")}</button>
               </div>
             </div>
             <div className="library-summary-strip"><div><Layers3 size={17} /><b>{stats.total}</b><span>titles</span></div><i /><div><Film size={17} /><b>{stats.movies}</b><span>films</span></div><i /><div><Tv size={17} /><b>{stats.tv}</b><span>series</span></div><i /><div><Sparkles size={17} /><b>{stats.anime}</b><span>anime</span></div><i /><div><History size={17} /><b>{stats.episodes}</b><span>episodes logged</span></div></div>
@@ -1873,6 +2030,10 @@ function App() {
           onOpenCloud={() => setCloudOpen(true)}
           onOpenImport={() => setImportOpen(true)}
           onOpenStremio={() => setStremioOpen(true)}
+          onOpenLiveSearch={() => setUnifiedSearchOpen(true)}
+          syncing={syncing}
+          syncStatus={syncStatus}
+          onSyncNow={handleSyncNow}
           onStartTour={() => setTourOpen(true)}
           exportLibrary={exportLibrary}
           importLibrary={importLibrary}
@@ -1880,6 +2041,16 @@ function App() {
           importInfo={importInfo}
           onClearLibrary={() => { setLibrary([]); setToast(lang === "ar" ? "تم مسح المكتبة" : "Library cleared"); }}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {unifiedSearchOpen && (
+        <UnifiedSearchModal
+          lang={lang}
+          library={library}
+          health={health}
+          onAddTitle={handleOneClickLiveAdd}
+          onOpenDetails={(entry) => setSelected(entry)}
+          onClose={() => setUnifiedSearchOpen(false)}
         />
       )}
       {assistantOpen && <AIAssistantModal library={library} fallbackItems={items.length ? items : DEMO_ITEMS} onApplyProgress={updateProgress} onClose={() => setAssistantOpen(false)} />}
@@ -1901,6 +2072,7 @@ function App() {
           lang={lang}
           onImportItems={handleImportPlatformItems}
           onOpenStremio={() => setStremioOpen(true)}
+          onOpenLiveSearch={() => setUnifiedSearchOpen(true)}
           onClose={() => setImportOpen(false)}
         />
       )}
