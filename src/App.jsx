@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, BarChart3, BookmarkPlus, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Activity, BarChart3, BookmarkPlus, BookMarked, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   Clapperboard, Clock3, Cloud, Compass, Download, Film, Flame, Github, Globe, HelpCircle,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
   Play, Plus, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
@@ -679,7 +679,8 @@ function App() {
     { id: "discover", label: t(lang, "navDiscover"), icon: Compass },
     { id: "library", label: t(lang, "navLibrary"), icon: Layers3 },
     { id: "analytics", label: lang === "ar" ? "الإحصاءات" : "Analytics", icon: BarChart3 },
-    { id: "reading", label: lang === "ar" ? "مانجا وكوميكس" : "Manga & comics", icon: BookOpen },
+    { id: "manga", label: lang === "ar" ? "مانجا" : "Manga", icon: BookOpen },
+    { id: "comics", label: lang === "ar" ? "كوميكس" : "Comics", icon: BookMarked },
     { id: "news", label: lang === "ar" ? "الأخبار" : "News", icon: Globe },
     { id: "youtube", label: lang === "ar" ? "يوتيوب" : "YouTube", icon: Youtube },
     { id: "schedule", label: t(lang, "navSchedule"), icon: CalendarDays }
@@ -761,6 +762,17 @@ function App() {
     finally { setScheduleLoading(false); }
   }, [scheduleDate, country]);
 
+  // Non-destructive migration: keep manga and comics strictly separate (progress/status untouched).
+  useEffect(() => {
+    if (!cloudHydrated) return;
+    const fix = (x) => {
+      const id = String(x.id || "");
+      const want = /^comic:/.test(id) ? "comic" : /^(mangadex|anilist-manga|jikan-manga|mal-manga):/.test(id) ? "manga" : null;
+      return want && ["manga", "comic"].includes(x.mediaType) && x.mediaType !== want ? want : null;
+    };
+    if (!library.some(fix)) return;
+    setLibrary((cur) => cur.map((x) => { const w = fix(x); return w ? { ...x, mediaType: w, category: w } : x; }));
+  }, [library, cloudHydrated, setLibrary]);
   useEffect(() => { if (activeNav === "schedule") loadSchedule(); }, [activeNav, loadSchedule]);
 
   const libraryById = useMemo(() => new Map(library.map((entry) => [entry.id, entry])), [library]);
@@ -805,8 +817,8 @@ function App() {
         setLang(nextLang);
         logs.push(nextLang === "ar" ? "تم تحويل لغة البرنامج إلى العربية" : "Language switched to English");
       } else if (action.type === "NAVIGATE") {
-        if (["home", "discover", "library", "schedule", "reading", "news"].includes(action.view)) {
-          setActiveNav(action.view);
+        if (["home", "discover", "library", "schedule", "manga", "comics", "reading", "news"].includes(action.view)) {
+          setActiveNav(action.view === "reading" ? "manga" : action.view);
           logs.push(`Navigated to ${action.view}`);
         }
       } else if (action.type === "SEARCH") {
@@ -1535,7 +1547,8 @@ function App() {
             />
           )}
 
-          {activeNav === "reading" && <ReadingView lang={lang} library={library} onOpen={setSelected} onNews={() => { setNewsInitialType("manga"); setActiveNav("news"); }} />}
+          {activeNav === "manga" && <ReadingView type="manga" lang={lang} library={library} onOpen={setSelected} onNews={() => { setNewsInitialType("manga"); setActiveNav("news"); }} />}
+          {activeNav === "comics" && <ReadingView type="comic" lang={lang} library={library} onOpen={setSelected} onNews={() => { setNewsInitialType("comic"); setActiveNav("news"); }} />}
           {activeNav === "news" && <MediaNewsView key={newsInitialType} lang={lang} library={library} initialType={newsInitialType} />}
           {activeNav === "youtube" && (
             <YouTubeView lang={lang} library={library} />

@@ -2,12 +2,12 @@ import React, { useEffect, useState } from "react";
 import { BookOpen, ExternalLink, Search, RotateCcw } from "lucide-react";
 import { READING_SOURCES, PUBLICATION_LABELS, publicationLabel } from "./readingSources.js";
 
-export default function ReadingView({ lang, library, onOpen, onNews }) {
+export default function ReadingView({ type = "manga", lang, library, onOpen, onNews }) {
+  const isComic = type === "comic";
   const ar = lang === "ar";
   const [tab, setTab] = useState("catalog");
-  const [type, setType] = useState("manga");
-  const [language, setLanguage] = useState(ar ? "ar" : "en");
-  const [releaseSource, setReleaseSource] = useState("mangadex");
+  const [language, setLanguage] = useState(ar && !isComic ? "ar" : "en");
+  const [releaseSource, setReleaseSource] = useState(isComic ? "batcave" : "mangadex");
   const [status, setStatus] = useState("all");
   const [query, setQuery] = useState("");
   const [data, setData] = useState(null);
@@ -26,15 +26,14 @@ export default function ReadingView({ lang, library, onOpen, onNews }) {
     }, 350);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [tab, type, language, status, query, version, releaseSource]);
-  const planned = library.filter((x) => ["manga", "comic"].includes(x.mediaType) && x.plannedNextRelease).sort((a, b) => a.plannedNextRelease.localeCompare(b.plannedNextRelease));
-  return <section className="page-view media-hub">
-    <div className="page-heading-block"><div><p className="eyebrow"><BookOpen size={15} /> READING ROOM</p><h1>{ar ? "المانجا والكوميكس" : "Manga & comics"}<span>.</span></h1><p>{ar ? "اكتشف، تابع الفصول، وخطط لقراءتك." : "Discover stories, follow chapter releases, and plan your reading."}</p></div></div>
+  const planned = library.filter((x) => x.mediaType === type && x.plannedNextRelease).sort((a, b) => a.plannedNextRelease.localeCompare(b.plannedNextRelease));
+  return <section className="page-view media-hub" key={type}>
+    <div className="page-heading-block"><div><p className="eyebrow"><BookOpen size={15} /> {isComic ? "COMICS" : "MANGA"}</p><h1>{ar ? (isComic ? "الكوميكس" : "المانجا") : (isComic ? "Comics" : "Manga")}<span>.</span></h1><p>{ar ? "اكتشف، تابع الإصدارات، وخطط لقراءتك." : "Discover stories, follow chapter releases, and plan your reading."}</p></div></div>
     <div className="category-tabs">{[["catalog", "اكتشاف", "Discover"], ["releases", "إصدارات وجدولي", "Releases & my schedule"], ["sources", "مواقع القراءة", "Reading sites"]].map(([id, a, e]) => <button type="button" key={id} aria-pressed={tab === id} className={`category-tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>{ar ? a : e}</button>)}</div>
     {tab !== "sources" && <div className="hub-controls">
       <label>{ar ? "لغة النسخة" : "Edition language"} <select disabled={tab === "releases" && releaseSource !== "mangadex"} value={language} onChange={(e) => setLanguage(e.target.value)}><option value="ar">العربية</option><option value="en">English</option></select></label>
-      {tab === "releases" && <label>{ar ? "مصدر الإصدارات" : "Release source"} <select value={releaseSource} onChange={(e) => setReleaseSource(e.target.value)}><option value="mangadex">MangaDex</option><option value="3asq">عاشق / 3asq (AR)</option><option value="batcave">Batcave (EN)</option></select></label>}
+      {tab === "releases" && <label>{ar ? "مصدر الإصدارات" : "Release source"} <select value={releaseSource} onChange={(e) => setReleaseSource(e.target.value)}>{isComic ? <option value="batcave">Batcave (EN)</option> : <><option value="mangadex">MangaDex</option><option value="3asq">عاشق / 3asq (AR)</option></>}</select></label>}
       {tab === "catalog" && <>
-        <label>{ar ? "النوع" : "Format"} <select value={type} onChange={(e) => setType(e.target.value)}><option value="manga">{ar ? "مانجا" : "Manga"}</option><option value="comic">{ar ? "كوميكس" : "Comics"}</option></select></label>
         <label>{ar ? "حالة النشر" : "Publication status"} <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">{ar ? "الكل" : "All statuses"}</option>{Object.keys(PUBLICATION_LABELS).map((id) => <option key={id} value={id}>{publicationLabel(id, lang)}</option>)}</select></label>
         <label className="hub-search"><Search size={15} /><input aria-label={ar ? "ابحث عن عنوان" : "Search reading titles"} placeholder={ar ? "ابحث عن عنوان…" : "Search titles…"} value={query} onChange={(e) => setQuery(e.target.value)} /></label>
       </>}
@@ -43,10 +42,10 @@ export default function ReadingView({ lang, library, onOpen, onNews }) {
     {tab === "catalog" && type === "comic" && <p className="hub-note">{ar ? "فهرس الكوميكس لا يوفر حالة النشر أو عدد الفصول؛ تظهر الحالة غير معروفة." : "The comics catalog does not provide serial publication status or chapter totals; these remain unknown."}</p>}
     {tab === "sources" ? <>
       <p className="hub-note">{ar ? "روابط مواقع القراءة. بيانات الفهرس من MangaDex وJikan وOpen Library. عاشق وBatcave يقدمان خلاصات تحديثات أيضًا؛ المواقع الأخرى روابط قراءة." : "Reader directory. Catalog metadata comes from MangaDex, Jikan, and Open Library. 3asq and Batcave also provide site-update feeds; other reader sites open as links."}</p>
-      <div className="news-grid">{READING_SOURCES.map((source) => <a key={source.url} href={source.url} target="_blank" rel="noreferrer" className="news-card source-card"><BookOpen size={22} /><h2>{source.name} <ExternalLink size={14} /></h2><span>{source.language}</span></a>)}</div>
+      <div className="news-grid">{READING_SOURCES.filter((x) => !x.types || x.types.includes(type)).map((source) => <a key={source.url} href={source.url} target="_blank" rel="noreferrer" className="news-card source-card"><BookOpen size={22} /><h2>{source.name} <ExternalLink size={14} /></h2><span>{source.language}</span></a>)}</div>
     </> : <>
       {tab === "releases" && <section className="reading-plan"><h2>{ar ? "جدول قراءتي" : "My reading schedule"}</h2><p className="hub-note">{ar ? "تواريخ تدخلها من تفاصيل العنوان، وليست مواعيد رسمية." : "Dates you enter in title details, separate from official release dates."}</p>
-        {planned.length ? planned.map((item) => <button className="reading-plan-row" key={item.id} type="button" onClick={() => onOpen(item)}><b>{item.title}</b><time>{item.plannedNextRelease}</time></button>) : <p>{ar ? "أضف تاريخًا من تفاصيل أي مانجا أو كوميكس في مكتبتك." : "Set a date in the details of a manga or comic in your library."}</p>}
+        {planned.length ? planned.map((item) => <button className="reading-plan-row" key={item.id} type="button" onClick={() => onOpen(item)}><b>{item.title}</b><time>{item.plannedNextRelease}</time></button>) : <p>{ar ? "أضف تاريخًا من تفاصيل أي عنوان في مكتبتك." : "Set a date in the details of a title in your library."}</p>}
         <h2>{ar ? "الفصول وتحديثات المواقع" : "Chapters & site updates"}</h2><p className="hub-note">{ar ? "فصول أو تحديثات منشورة من المصدر المحدد، وليست توقعات لإصدارات قادمة." : "Published chapters or site updates from the selected source, rather than predicted future releases."}</p>
       </section>}
       {loading ? <p role="status">{ar ? "جارٍ التحميل…" : "Loading…"}</p> : error ? <p role="alert">{ar ? "المصدر غير متاح الآن. أعد المحاولة." : "This source is unavailable. Please retry."}</p> : <>
@@ -61,7 +60,7 @@ export default function ReadingView({ lang, library, onOpen, onNews }) {
           {item.url && <a className="text-action" href={item.url} target="_blank" rel="noreferrer">{ar ? "المصدر" : "Source"} <ExternalLink size={12} /></a>}
         </article>)}</div> : <div className="chapter-list">{(data?.items || []).map((item) => <a className="reading-plan-row" key={item.id} href={item.url} target="_blank" rel="noreferrer"><span><b>{item.title}</b><small>{item.chapter ? `${ar ? "الفصل" : "Chapter"} ${item.chapter}` : (ar ? "تحديث الموقع" : "Site update")} · {item.language}</small></span><time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleString(ar ? "ar" : "en")}</time><ExternalLink size={14} /></a>)}</div>}
       </>}
-      <button className="button button-secondary" type="button" onClick={onNews}>{ar ? "أخبار المانجا والعودة من التوقف" : "Manga news & hiatus returns"}</button>
+      <button className="button button-secondary" type="button" onClick={onNews}>{isComic ? (ar ? "أخبار الكوميكس" : "Comics news") : (ar ? "أخبار المانجا والعودة من التوقف" : "Manga news & hiatus returns")}</button>
     </>}
   </section>;
 }
