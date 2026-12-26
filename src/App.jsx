@@ -24,11 +24,18 @@ import { publicationLabel } from "./readingSources.js";
 import { getRatingBadge, getSecondaryRatingBadges, splitSynopsisAndSpoilers } from "./mediaDetails.js";
 import {
   dedupeByExternalIds,
+  findCrossSourceDuplicate,
   findDuplicateEntry,
   getExternalIdKeys,
   mergeMediaRecord,
   withExternalIds
 } from "./externalIds.js";
+import {
+  enforceSeasonAwareStatus,
+  evaluateSeasonCompletion,
+  normalizeCompletedSeasonNumbers
+} from "./seasonAwareness.js";
+import { toStagingCandidates } from "./crunchyrollImport.js";
 import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
@@ -121,8 +128,17 @@ function MediaCard({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const status = libraryEntry?.watchStatus;
-  const statusText = status === "watching" ? t(lang, "statusWatching") : status === "completed" ? t(lang, "statusCompleted") : status === "dropped" ? t(lang, "statusDropped") : t(lang, "statusPlanned");
   const isAr = lang === "ar";
+  const seasonInfo = libraryEntry ? evaluateSeasonCompletion({ ...item, ...libraryEntry }, lang) : null;
+  const statusText = seasonInfo?.isPartiallyCompleted
+    ? (isAr ? `مكتمل حتى م${seasonInfo.completedSeasons} · م${seasonInfo.nextAvailableSeason} متاح` : `S1–S${seasonInfo.completedSeasons} • S${seasonInfo.nextAvailableSeason} Avail`)
+    : status === "watching"
+      ? t(lang, "statusWatching")
+      : status === "completed"
+        ? t(lang, "statusCompleted")
+        : status === "dropped"
+          ? t(lang, "statusDropped")
+          : t(lang, "statusPlanned");
   const catText =
     item?.mediaType === "movie"
       ? t(lang, "formatFilm")
@@ -237,6 +253,11 @@ function MediaCard({
       </div>
       <button type="button" className="media-card-title" onClick={() => onOpen(item)} title={item.title}>{item.title}</button>
       <div className="media-card-meta"><span>{item.year || "—"}</span><span className="meta-dot" /> <span>{catText}</span></div>
+      {seasonInfo?.isPartiallyCompleted && (
+        <p className="rec-reason-caption" style={{ color: "#7dd3fc", fontWeight: 600 }} title={seasonInfo.badgeText}>
+          {seasonInfo.badgeText}
+        </p>
+      )}
       {recommendation && item.reason && (
         <p className="rec-reason-caption" title={item.reason}>{item.reason}</p>
       )}
@@ -262,9 +283,15 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
   const [episodesError, setEpisodesError] = useState("");
   const [showEpisodes, setShowEpisodes] = useState(false);
   const [note, setNote] = useState(entry?.notes || "");
-  const [season, setSeason] = useState(1);
+  const [season, setSeason] = useState(Number(entry?.currentSeason || 1) || 1);
   const [currentEpisode, setCurrentEpisode] = useState(entry?.currentEpisode || 0);
   const [watchStatus, setWatchStatus] = useState(entry?.watchStatus || "planned");
+  const [completedSeasonNumbers, setCompletedSeasonNumbers] = useState(() =>
+    normalizeCompletedSeasonNumbers({ ...item, ...(entry || {}) })
+  );
+  const [remainingSeasonsStatus, setRemainingSeasonsStatus] = useState(
+    entry?.remainingSeasonsStatus === "planned" ? "planned" : "watching"
+  );
   const [userScore, setUserScore] = useState(entry?.userScore || 0);
   const [saving, setSaving] = useState(false);
   const isReading = ["manga", "comic"].includes(item.mediaType);
@@ -319,6 +346,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
       provider: item?.provider || "",
       sourceId: item?.sourceId || "",
       mal_id: item?.mal_id || "",
+      anilist_id: item?.anilist_id || "",
       tmdb_id: item?.tmdb_id || "",
       imdb_id: item?.imdb_id || item?.imdbId || "",
       comicvine_id: item?.comicvine_id || "",
@@ -410,9 +438,56 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
     } finally { setEpisodesLoading(false); }
   };
 
+  const isEpisodic = ["tv", "series", "anime"].includes(details.mediaType);
+  const totalReleasedSeasons = isEpisodic
+    ? Math.max(0, Number(details?.totalReleasedSeasons || details?.seasons || entry?.totalReleasedSeasons || entry?.seasons || 0) || 0)
+    : 0;
+  const detailSeasonEval = evaluateSeasonCompletion(
+    {
+      ...details,
+      watchStatus,
+      totalReleasedSeasons,
+      completedSeasonNumbers,
+      remainingSeasonsStatus
+    },
+    lang
+  );
+  const toggleSeasonDone = (sNum) => {
+    setCompletedSeasonNumbers((prev) => {
+      const next = prev.includes(sNum)
+        ? prev.filter((x) => x !== sNum)
+        : [...prev, sNum].sort((a, b) => a - b);
+      if (totalReleasedSeasons > 0 && next.length >= totalReleasedSeasons) {
+        setWatchStatus("completed");
+      } else if (next.length > 0 && watchStatus === "completed") {
+        setWatchStatus(remainingSeasonsStatus);
+      }
+      return next;
+    });
+  };
+
   const saveEntry = () => {
     setSaving(true);
-    onSave(details, { watchStatus, currentEpisode: Math.max(0, Number(currentEpisode) || 0), userScore, notes: note, plannedNextRelease, ...(isReading ? { status: details.status || "unknown" } : {}), totalEpisodes: details.episodes || entry?.totalEpisodes || 0 });
+    const payload = enforceSeasonAwareStatus({
+      mediaType: details.mediaType,
+      watchStatus,
+      currentSeason: isEpisodic ? Math.max(1, Number(season) || 1) : 0,
+      currentEpisode: Math.max(0, Number(currentEpisode) || 0),
+      userScore,
+      notes: note,
+      plannedNextRelease,
+      ...(isEpisodic
+        ? {
+            completedSeasonNumbers,
+            completedSeasons: completedSeasonNumbers.length,
+            ...(totalReleasedSeasons > 0 ? { totalReleasedSeasons, seasons: totalReleasedSeasons } : {}),
+            remainingSeasonsStatus
+          }
+        : {}),
+      ...(isReading ? { status: details.status || "unknown" } : {}),
+      totalEpisodes: details.episodes || entry?.totalEpisodes || 0
+    });
+    onSave(details, payload);
     setTimeout(() => setSaving(false), 250);
   };
 
@@ -586,6 +661,68 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
             <label className="field"><span>{isReading ? (isAr ? "الفصول المقروءة" : "Chapters read") : "Episodes watched"}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
             <label className="field"><span>Your score</span><select value={userScore} onChange={(e) => setUserScore(Number(e.target.value))}><option value="0">Not rated</option>{Array.from({ length: 10 }, (_, i) => <option value={i + 1} key={i + 1}>{i + 1} / 10</option>)}</select></label>
           </div>
+          {isEpisodic && (totalReleasedSeasons > 1 || completedSeasonNumbers.length > 0) && (
+            <div style={{ marginTop: "10px", padding: "10px 12px", borderRadius: "12px", background: "rgba(56,189,248,0.08)", border: "1px solid rgba(56,189,248,0.28)", display: "grid", gap: "8px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "6px", fontSize: "0.78rem" }}>
+                <b style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <Layers3 size={14} />
+                  {isAr ? "تقدم المواسم (الوعي بالمواسم)" : "Season-Aware Progress"}
+                </b>
+                <span style={{ opacity: 0.78, fontSize: "0.72rem" }}>
+                  {details.seasonSource === "tmdb"
+                    ? "Source: TMDB"
+                    : details.seasonSource === "anilist"
+                      ? "Source: AniList SEQUEL"
+                      : (isAr ? `${totalReleasedSeasons} مواسم` : `${totalReleasedSeasons} seasons`)}
+                </span>
+              </div>
+              {detailSeasonEval.isPartiallyCompleted && (
+                <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "#7dd3fc" }}>
+                  {detailSeasonEval.badgeText}
+                </div>
+              )}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                {Array.from({ length: Math.min(24, Math.max(totalReleasedSeasons, completedSeasonNumbers.length, 1)) }, (_, idx) => {
+                  const sNum = idx + 1;
+                  const done = completedSeasonNumbers.includes(sNum);
+                  return (
+                    <button
+                      key={sNum}
+                      type="button"
+                      onClick={() => toggleSeasonDone(sNum)}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "999px",
+                        border: done ? "1px solid rgba(52,211,153,0.65)" : "1px solid rgba(255,255,255,0.18)",
+                        background: done ? "rgba(16,185,129,0.24)" : "rgba(255,255,255,0.05)",
+                        color: done ? "#6ee7b7" : "inherit",
+                        fontSize: "0.74rem",
+                        fontWeight: done ? 700 : 500,
+                        cursor: "pointer"
+                      }}
+                    >
+                      {isAr ? `م${sNum}` : `S${sNum}`}{done ? " ✓" : ""}
+                    </button>
+                  );
+                })}
+                {detailSeasonEval.isPartiallyCompleted && (
+                  <select
+                    aria-label={isAr ? "حالة المواسم المتبقية" : "Remaining seasons status"}
+                    value={remainingSeasonsStatus}
+                    onChange={(e) => {
+                      const val = e.target.value === "planned" ? "planned" : "watching";
+                      setRemainingSeasonsStatus(val);
+                      if (watchStatus === "completed") setWatchStatus(val);
+                    }}
+                    style={{ marginInlineStart: "auto", padding: "4px 8px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.18)", background: "rgba(15,23,42,0.85)", color: "inherit", fontSize: "0.74rem" }}
+                  >
+                    <option value="watching">{isAr ? "المتبقي: قيد المشاهدة" : "Remaining: Watching"}</option>
+                    <option value="planned">{isAr ? "المتبقي: لاحقاً" : "Remaining: Plan to Watch"}</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
           {isReading && <div className="hub-controls"><span className={`publication-badge ${details.status || "unknown"}`}>{publicationLabel(details.status, lang)}</span><label className="field"><span>{isAr ? "موعد القراءة التالي (تحدده أنت)" : "Next reading date (your plan)"}</span><input type="date" value={plannedNextRelease} onChange={(e) => setPlannedNextRelease(e.target.value)} /></label></div>}
           <label className="field notes-field"><span>Personal note <small>Private to this browser</small></span><textarea rows="2" maxLength="600" placeholder="Where did you leave off? Any thoughts to remember…" value={note} onChange={(e) => setNote(e.target.value)} /></label>
           <div className="modal-actions"><button className="button button-primary" type="button" disabled={saving} onClick={saveEntry}><Check size={16} /> {entry ? "Save progress" : "Add to my library"}</button>{entry && <button className="button button-quiet danger-text" type="button" onClick={() => onRemove(details)}><Trash2 size={15} /> Remove</button>}{details.mediaType === "tv" && <button className="button button-secondary" type="button" onClick={loadEpisodes}><ListVideo size={16} /> Episode guide</button>}</div>
@@ -643,6 +780,7 @@ function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [stremioDiff, setStremioDiff] = useState(null);
   const [stremioLastBatch, setStremioLastBatch] = useState(() => loadLastStremioBatch());
+  const [stagingSourceLabel, setStagingSourceLabel] = useState("");
   const [authChecked, setAuthChecked] = useState(false);
   const [cloudSupabase, setCloudSupabase] = useState(false);
   const [cloudError, setCloudError] = useState("");
@@ -771,46 +909,49 @@ function App() {
     );
   }, [stremioLastBatch, lang, setLibrary]);
 
+  const handleStagePlatformItems = useCallback((importedItems, platformName) => {
+    const candidates = toStagingCandidates(importedItems, platformName || "Import");
+    const staged = buildMediaStremioDiff(candidates, library, { newIds: [], updatesById: {}, stateById: {} });
+    const count = staged.updates.length + staged.newItems.length;
+    setStagingSourceLabel(platformName || "");
+    setStremioDiff(staged);
+    setStremioOpen(true);
+    if (count === 0) {
+      setToast(
+        lang === "ar"
+          ? `جميع الأعمال من ${platformName} محدّثة بالفعل في مكتبتك.`
+          : `All items from ${platformName} are already up to date in your ledger.`
+      );
+    } else {
+      setToast(
+        lang === "ar"
+          ? `تم إرسال ${count} عمل من ${platformName} إلى قائمة الانتظار والفرز`
+          : `Staged ${count} items from ${platformName} for Quick Import or Smart Triage`
+      );
+    }
+  }, [library, lang]);
+
   const handleImportPlatformItems = useCallback((importedItems, platformName) => {
-    const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
-    const now = new Date().toISOString();
-    let addedCount = 0;
-    let updatedCount = 0;
+    const candidates = toStagingCandidates(importedItems, platformName || "Import");
+    const staged = buildMediaStremioDiff(candidates, library, { newIds: [], updatesById: {}, stateById: {} });
+    let committedBatch = null;
     setLibrary((prev) => {
-      const next = [...prev];
-      for (const rawItem of importedItems) {
-        const item = withExternalIds(rawItem);
-        const key = norm(item.title);
-        if (!key) continue;
-        const extMatch = findDuplicateEntry(next, item);
-        const idx = extMatch ? next.indexOf(extMatch) : next.findIndex((x) => norm(x.title) === key && (!item.mediaType || !x.mediaType || x.mediaType === item.mediaType));
-        if (idx >= 0) {
-          const existing = next[idx];
-          const newEp = Math.max(Number(existing.currentEpisode || 0), Number(item.currentEpisode || 0));
-          const newTotal = Math.max(Number(existing.totalEpisodes || 0), Number(item.totalEpisodes || 0), newEp);
-          next[idx] = {
-            ...mergeMediaRecord(existing, item, { preserveUserFields: true }),
-            currentEpisode: newEp,
-            totalEpisodes: newTotal,
-            poster: existing.poster || item.poster || "",
-            genres: existing.genres?.length ? existing.genres : (item.genres || []),
-            userScore: Number(existing.userScore || 0) || Number(item.userScore || 0),
-            updatedAt: now
-          };
-          updatedCount++;
-        } else {
-          next.unshift({ ...item, updatedAt: now });
-          addedCount++;
-        }
+      const { nextLibrary, batch } = commitStremioImportBatch(prev, staged.updates, staged.newItems, {
+        mode: "quick"
+      });
+      committedBatch = batch;
+      if (batch.total > 0) {
+        saveLastStremioBatch(batch);
+        setStremioLastBatch(batch);
       }
-      return next;
+      return nextLibrary;
     });
     setToast(
       lang === "ar"
-        ? `تم الاستيراد من ${platformName}: +${addedCount} جديد و${updatedCount} محدث`
-        : `Imported from ${platformName}: +${addedCount} new, ${updatedCount} updated`
+        ? `تم الاستيراد من ${platformName}: +${committedBatch?.addedIds?.length || 0} جديد و${committedBatch?.updatedPrev?.length || 0} محدث`
+        : `Imported from ${platformName}: +${committedBatch?.addedIds?.length || 0} new, ${committedBatch?.updatedPrev?.length || 0} updated`
     );
-  }, [lang, setLibrary]);
+  }, [library, lang, setLibrary]);
 
   const [prefs, setPrefs] = useState(() =>
     safeJson(localStorage.getItem("media-ledger-prefs-v1"), {
@@ -1081,18 +1222,18 @@ function App() {
   const addOrUpdate = useCallback((item, values = {}) => {
     const normalized = withExternalIds(item);
     setLibrary((current) => {
-      const old = findDuplicateEntry(current, normalized);
+      const old = findCrossSourceDuplicate(current, normalized)?.match || null;
       const nowIso = new Date().toISOString();
       const base = old
         ? mergeMediaRecord(old, normalized, { preserveUserFields: true })
         : normalized;
-      const next = {
+      const next = enforceSeasonAwareStatus({
         ...base,
         ...values,
         id: old?.id || normalized.id,
         updatedAt: nowIso,
         addedAt: old?.addedAt || nowIso
-      };
+      });
       const target = old ? current.filter((entry) => entry.id !== old.id) : current.filter((entry) => entry.id !== normalized.id);
       return [next, ...target];
     });
@@ -2100,8 +2241,9 @@ function App() {
       {importOpen && (
         <PlatformImportModal
           lang={lang}
+          onStageItems={handleStagePlatformItems}
           onImportItems={handleImportPlatformItems}
-          onOpenStremio={() => setStremioOpen(true)}
+          onOpenStremio={() => { setStagingSourceLabel(""); setStremioOpen(true); }}
           onOpenLiveSearch={() => setUnifiedSearchOpen(true)}
           onClose={() => setImportOpen(false)}
         />
@@ -2119,11 +2261,13 @@ function App() {
         <StremioCanvasModal
           library={library}
           initialDiff={stremioDiff}
+          sourceLabel={stagingSourceLabel}
           lastBatch={stremioLastBatch}
           lang={lang}
           onDiffUpdated={setStremioDiff}
           onApply={handleApplyStremio}
           onUndoLastBatch={handleUndoStremioBatch}
+          onOpenPlatformImport={() => { setStremioOpen(false); setImportOpen(true); }}
           onClose={() => {
             if (stremioDiff) {
               localStorage.setItem(STREMIO_SEEN_FP_STORAGE, computeStremioDiffFingerprint(stremioDiff));

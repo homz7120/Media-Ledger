@@ -59,6 +59,8 @@ import {
   mergeMediaRecord,
   withExternalIds
 } from "../src/externalIds.js";
+import { consolidateAniListSeasonalEntries } from "../src/seasonAwareness.js";
+import { normalizeMalPublicListEntries } from "../src/crunchyrollImport.js";
 import { buildFallbackGeneratedSummary, cleanSynopsisText } from "../src/mediaDetails.js";
 
 const app = express();
@@ -1400,6 +1402,7 @@ app.get("/api/metadata", metadataLimiter, async (req, res) => {
         provider: cleanInput(req.query.provider, 40),
         sourceId: cleanInput(req.query.sourceId, 80),
         mal_id: cleanInput(req.query.mal_id, 30),
+        anilist_id: cleanInput(req.query.anilist_id, 30),
         tmdb_id: cleanInput(req.query.tmdb_id, 30),
         imdb_id: cleanInput(req.query.imdb_id, 30),
         comicvine_id: cleanInput(req.query.comicvine_id, 30),
@@ -1898,11 +1901,14 @@ app.put("/api/ledger", async (req, res, next) => {
   }
 });
 
-// ---- Direct Platform Account Import (AniList public username, including 18+/Hentai) ----
-app.post("/api/import/anilist", async (req, res) => {
+// ---- Direct Platform Account Import (AniList public username, zero password, season-aware) ----
+app.post("/api/import/anilist", searchLimiter, async (req, res) => {
   try {
-    const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
-    const reqType = String(req.body?.mediaType || "ANIME").toUpperCase() === "MANGA" ? "MANGA" : "ANIME";
+    if (req.body?.password) {
+      return res.status(400).json({ error: "Passwords are never accepted; enter your public AniList username only." });
+    }
+    const username = cleanInput(req.body?.username, 80);
+    const reqType = cleanInput(req.body?.mediaType, 12).toUpperCase() === "MANGA" ? "MANGA" : "ANIME";
     if (!username) {
       return res.status(400).json({ error: "يرجى إدخال اسم المستخدم في AniList." });
     }
@@ -1916,6 +1922,10 @@ app.post("/api/import/anilist", async (req, res) => {
             progress
             media {
               id
+              idMal
+              type
+              format
+              status
               isAdult
               title { english romaji native }
               coverImage { extraLarge large }
@@ -1927,6 +1937,22 @@ app.post("/api/import/anilist", async (req, res) => {
               averageScore
               genres
               description(asHtml: false)
+              relations {
+                edges {
+                  relationType(version: 2)
+                  node {
+                    id
+                    idMal
+                    type
+                    format
+                    status
+                    episodes
+                    seasonYear
+                    startDate { year }
+                    title { english romaji native }
+                  }
+                }
+              }
             }
           }
         }
@@ -1951,45 +1977,110 @@ app.post("/api/import/anilist", async (req, res) => {
       PAUSED: "dropped",
       DROPPED: "dropped"
     };
-    const seen = new Set();
-    const items = [];
     const isManga = reqType === "MANGA";
-    for (const list of lists) {
-      for (const entry of list?.entries || []) {
-        const m = entry?.media;
-        if (!m?.id || seen.has(m.id)) continue;
-        seen.add(m.id);
-        const genres = Array.isArray(m.genres) ? [...m.genres] : [];
-        const totalUnits = isManga ? Number(m.chapters || 0) : Number(m.episodes || 0);
-        const candidate = {
-          id: isManga ? `anilist-manga:${m.id}` : `anilist:${m.id}`,
-          source: isManga ? "anilist-manga" : "anilist",
-          mediaType: isManga ? "manga" : "anime",
-          category: isManga ? "manga" : "anime",
-          isAdult: Boolean(m.isAdult),
-          title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
-          originalTitle: m.title?.romaji || m.title?.native || "",
-          year: m.seasonYear ? String(m.seasonYear) : m.startDate?.year ? String(m.startDate.year) : "",
-          rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
-          userScore: Number(entry.score || 0),
-          poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
-          backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
-          overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
-          genres: genres.slice(0, 5),
-          watchStatus: statusMap[entry.status] || "watching",
-          currentEpisode: Number(entry.progress || 0),
-          totalEpisodes: totalUnits || Math.max(Number(entry.progress || 0), 1),
-          updatedAt: new Date().toISOString()
-        };
-        if (isLocallyBlockedAdult(candidate)) continue;
-        delete candidate.isAdult;
-        items.push(candidate);
+    let items = [];
+    if (isManga) {
+      const seen = new Set();
+      for (const list of lists) {
+        for (const entry of list?.entries || []) {
+          const m = entry?.media;
+          if (!m?.id || seen.has(m.id)) continue;
+          seen.add(m.id);
+          const genres = Array.isArray(m.genres) ? [...m.genres] : [];
+          const totalUnits = Number(m.chapters || 0);
+          const malId = Number(m.idMal) > 0 ? String(m.idMal) : null;
+          const candidate = {
+            id: `anilist-manga:${m.id}`,
+            anilist_id: String(m.id),
+            ...(malId ? { mal_id: malId } : {}),
+            source: "anilist-manga",
+            mediaType: "manga",
+            category: "manga",
+            isAdult: Boolean(m.isAdult),
+            title: m.title?.english || m.title?.romaji || m.title?.native || "Unknown",
+            originalTitle: m.title?.romaji || m.title?.native || "",
+            year: m.seasonYear ? String(m.seasonYear) : m.startDate?.year ? String(m.startDate.year) : "",
+            rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+            userScore: Number(entry.score || 0),
+            poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+            backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+            overview: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 420),
+            genres: genres.slice(0, 5),
+            watchStatus: statusMap[entry.status] || "watching",
+            currentEpisode: Number(entry.progress || 0),
+            totalEpisodes: totalUnits || Math.max(Number(entry.progress || 0), 1),
+            updatedAt: new Date().toISOString()
+          };
+          if (isLocallyBlockedAdult(candidate)) continue;
+          delete candidate.isAdult;
+          items.push(candidate);
+        }
       }
+    } else {
+      const rawEntries = [];
+      for (const list of lists) {
+        for (const entry of list?.entries || []) {
+          if (entry?.media?.id) {
+            rawEntries.push({
+              listStatus: entry.status || list.status || "CURRENT",
+              score: entry.score,
+              progress: entry.progress,
+              media: entry.media
+            });
+          }
+        }
+      }
+      items = consolidateAniListSeasonalEntries(rawEntries)
+        .filter((candidate) => !isLocallyBlockedAdult(candidate))
+        .map((candidate) => {
+          const clean = { ...candidate };
+          delete clean.isAdult;
+          return clean;
+        });
     }
     const { safeItems, blockedCount } = await filterSafeImportItems(items);
     res.json({ username, mediaType: reqType, count: safeItems.length, blockedCount, items: safeItems });
   } catch (err) {
     res.status(502).json({ error: err?.message || "تعذر الاتصال بـ AniList." });
+  }
+});
+
+// ---- Direct MyAnimeList Public List Import (zero password, ideal for Crunchyroll + MAL-Sync) ----
+app.post("/api/import/mal", searchLimiter, async (req, res) => {
+  try {
+    if (req.body?.password !== undefined && req.body?.password !== "") {
+      return res.status(400).json({
+        error: "Passwords are never accepted; enter your public MyAnimeList username only."
+      });
+    }
+    const username = cleanInput(req.body?.username, 80);
+    if (!username || !/^[\w-]{2,60}$/.test(username)) {
+      return res.status(400).json({ error: "يرجى إدخال اسم مستخدم MyAnimeList صالح." });
+    }
+    const malClientId = process.env.MAL_CLIENT_ID?.trim();
+    const url = malClientId
+      ? `https://api.myanimelist.net/v2/users/${encodeURIComponent(username)}/animelist?fields=list_status,num_episodes,start_season,genres,media_type,status,alternative_titles&limit=500&nsfw=false`
+      : `https://myanimelist.net/animelist/${encodeURIComponent(username)}/load.json?status=7&offset=0`;
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": "MediaLedger/3.1 (https://github.com/homz7120/Media-Ledger)",
+      ...(malClientId ? { "X-MAL-CLIENT-ID": malClientId } : {})
+    };
+    const apiRes = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(12000)
+    });
+    const payload = await apiRes.json().catch(() => null);
+    if (!apiRes.ok || !payload) {
+      return res.status(apiRes.status === 404 ? 404 : 502).json({
+        error: `تعذر جلب قائمة MyAnimeList (${apiRes.status}). تأكد أن القائمة عامة (Public).`
+      });
+    }
+    const normalized = normalizeMalPublicListEntries(payload).filter((item) => !isLocallyBlockedAdult(item));
+    const { safeItems, blockedCount } = await filterSafeImportItems(normalized);
+    res.json({ username, count: safeItems.length, blockedCount, items: safeItems });
+  } catch (err) {
+    res.status(502).json({ error: err?.message || "تعذر الاتصال بـ MyAnimeList." });
   }
 });
 

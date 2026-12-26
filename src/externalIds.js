@@ -1,5 +1,11 @@
-// Pure shared canonical external-ID extraction, deduplication, and merging helpers.
+// Pure shared canonical external-ID extraction, cross-source deduplication, and merging helpers.
 // Zero DOM/Node-only globals so both server/ and src/ can import directly.
+
+import {
+  enforceSeasonAwareStatus,
+  isEpisodicMediaType,
+  normalizeCompletedSeasonNumbers
+} from "./seasonAwareness.js";
 
 const DIGIT_RE = /^\d+$/;
 const IMDB_RE = /^(tt\d{6,10})$/i;
@@ -17,6 +23,20 @@ const cleanImdb = (val) => {
   const exact = s.match(IMDB_RE);
   return exact ? exact[1].toLowerCase() : null;
 };
+
+export function extractAnilistId(item = {}) {
+  if (!item || typeof item !== "object") return null;
+  const direct = cleanDigits(item.anilist_id ?? item.anilistId);
+  if (direct) return direct;
+  const idStr = String(item.id || "").trim();
+  const m = idStr.match(/^anilist(?:-manga)?:(\d+)$/i);
+  if (m?.[1]) return m[1];
+  const prov = String(item.provider || item.source || "").toLowerCase();
+  if ((prov === "anilist" || prov === "anilist-manga") && cleanDigits(item.sourceId)) {
+    return cleanDigits(item.sourceId);
+  }
+  return null;
+}
 
 export function extractExternalIds(item = {}) {
   if (!item || typeof item !== "object") {
@@ -59,6 +79,7 @@ export function extractExternalIds(item = {}) {
 export function withExternalIds(item) {
   if (!item || typeof item !== "object") return item;
   const ids = extractExternalIds(item);
+  const anilist_id = extractAnilistId(item);
   const next = { ...item };
   if (ids.mal_id) next.mal_id = ids.mal_id;
   if (ids.tmdb_id) next.tmdb_id = ids.tmdb_id;
@@ -67,16 +88,19 @@ export function withExternalIds(item) {
     next.imdbId = ids.imdb_id;
   }
   if (ids.comicvine_id) next.comicvine_id = ids.comicvine_id;
+  if (anilist_id) next.anilist_id = anilist_id;
   return next;
 }
 
 export function getExternalIdKeys(item) {
   if (!item || typeof item !== "object") return [];
   const ids = extractExternalIds(item);
-  const mediaType = String(item.mediaType || "").toLowerCase();
+  const anilist_id = extractAnilistId(item);
+  const mediaType = String(item.mediaType || item.category || "").toLowerCase();
   const keys = [];
   if (ids.imdb_id) keys.push(`imdb:${ids.imdb_id}`);
   if (ids.tmdb_id) keys.push(`tmdb:${mediaType === "movie" ? "movie" : "tv"}:${ids.tmdb_id}`);
+  if (anilist_id) keys.push(`anilist:${mediaType === "manga" ? "manga" : "anime"}:${anilist_id}`);
   if (ids.mal_id) keys.push(`mal:${mediaType === "manga" ? "manga" : "anime"}:${ids.mal_id}`);
   if (ids.comicvine_id) keys.push(`comicvine:${ids.comicvine_id}`);
   if (item.id !== undefined && item.id !== null && String(item.id).trim() !== "") {
@@ -95,6 +119,104 @@ export function findDuplicateEntry(collection = [], candidate) {
       if (candKeys.has(key)) return entry;
     }
   }
+  return null;
+}
+
+export function normalizeTitleForDedup(val = "") {
+  return String(val || "")
+    .replace(/\((?:19|20)\d{2}\)/g, " ")
+    .replace(/\[(?:19|20)\d{2}\]/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff\u3040-\u30ff\u4e00-\u9fff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractReleaseYear(item = {}) {
+  if (!item || typeof item !== "object") return "";
+  const candidates = [
+    item.year,
+    item.releaseYear,
+    item.seasonYear,
+    item.startDate?.year
+  ];
+  for (const c of candidates) {
+    const m = String(c || "").match(/\b(19\d{2}|20\d{2})\b/);
+    if (m) return m[1];
+  }
+  const titleMatch = String(item.title || item.name || "").match(/\(((?:19|20)\d{2})\)/);
+  return titleMatch ? titleMatch[1] : "";
+}
+
+function areTypesCompatibleForCrossDedup(typeA = "", typeB = "") {
+  const norm = (t) => {
+    const s = String(t || "").toLowerCase().trim();
+    return s === "series" ? "tv" : s;
+  };
+  const a = norm(typeA);
+  const b = norm(typeB);
+  if (!a || !b) return true;
+  if (a === b) return true;
+  if (a === "manga" || b === "manga" || a === "comic" || b === "comic") return false;
+  if ((a === "anime" && b === "tv") || (a === "tv" && b === "anime")) return true;
+  return false;
+}
+
+/**
+ * Two-step cross-source duplicate detection:
+ * 1. Exact ID match (imdb_id, tmdb_id, anilist_id, mal_id, comicvine_id, id)
+ * 2. Normalized title + release year match (e.g. Stremio vs. AniList)
+ */
+export function findCrossSourceDuplicate(collection = [], candidate, { allowMissingYear = false } = {}) {
+  if (!Array.isArray(collection) || !candidate) return null;
+
+  const idMatch = findDuplicateEntry(collection, candidate);
+  if (idMatch) {
+    return { match: idMatch, index: collection.indexOf(idMatch), matchedBy: "id" };
+  }
+
+  const candTitles = new Set(
+    [candidate.title, candidate.name, candidate.originalTitle]
+      .map(normalizeTitleForDedup)
+      .filter((s) => s.length >= 2)
+  );
+  if (!candTitles.size) return null;
+
+  const candYear = extractReleaseYear(candidate);
+  const candType = String(candidate.mediaType || candidate.category || "").toLowerCase();
+
+  // Pass 1: strict normalized title + exact 4-digit release year
+  if (candYear) {
+    for (let i = 0; i < collection.length; i++) {
+      const entry = collection[i];
+      if (!entry || !areTypesCompatibleForCrossDedup(entry.mediaType || entry.category, candType)) continue;
+      const entryYear = extractReleaseYear(entry);
+      if (entryYear !== candYear) continue;
+      const entryTitles = [entry.title, entry.name, entry.originalTitle]
+        .map(normalizeTitleForDedup)
+        .filter((s) => s.length >= 2);
+      if (entryTitles.some((t) => candTitles.has(t))) {
+        return { match: entry, index: i, matchedBy: "title+year" };
+      }
+    }
+  }
+
+  // Pass 2: optional title-only match when at least one side has no release year
+  if (allowMissingYear) {
+    for (let i = 0; i < collection.length; i++) {
+      const entry = collection[i];
+      if (!entry || !areTypesCompatibleForCrossDedup(entry.mediaType || entry.category, candType)) continue;
+      const entryYear = extractReleaseYear(entry);
+      if (candYear && entryYear && candYear !== entryYear) continue;
+      const entryTitles = [entry.title, entry.name, entry.originalTitle]
+        .map(normalizeTitleForDedup)
+        .filter((s) => s.length >= 4);
+      if (entryTitles.some((t) => candTitles.has(t))) {
+        return { match: entry, index: i, matchedBy: "title" };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -134,6 +256,8 @@ const METADATA_FIELDS = [
   "episodes",
   "volumes",
   "seasons",
+  "totalReleasedSeasons",
+  "seasonSource",
   "runtime",
   "network",
   "year",
@@ -153,7 +277,7 @@ export function mergeMediaRecord(existing, incoming, { preserveUserFields = true
     mediaType: a.mediaType || b.mediaType || "tv"
   };
 
-  for (const idKey of ["mal_id", "tmdb_id", "imdb_id", "comicvine_id"]) {
+  for (const idKey of ["mal_id", "tmdb_id", "imdb_id", "comicvine_id", "anilist_id"]) {
     const val = a[idKey] || b[idKey];
     if (val) merged[idKey] = val;
   }
@@ -225,6 +349,126 @@ export function mergeMediaRecord(existing, incoming, { preserveUserFields = true
   }
 
   return merged;
+}
+
+export function compareWatchProgress(a = {}, b = {}) {
+  const type = a.mediaType || a.category || b.mediaType || b.category || "tv";
+  if (!isEpisodicMediaType(type)) {
+    const epA = Math.max(0, Number(a.currentEpisode ?? a.episode ?? a.watchedCount ?? a.proposedWatched ?? 0) || 0);
+    const epB = Math.max(0, Number(b.currentEpisode ?? b.episode ?? b.watchedCount ?? b.proposedWatched ?? 0) || 0);
+    return epA - epB;
+  }
+
+  const compA = normalizeCompletedSeasonNumbers(a).length;
+  const compB = normalizeCompletedSeasonNumbers(b).length;
+  const sA = Math.max(1, Number(a.currentSeason ?? a.season ?? (compA > 0 ? compA : 1)) || 1);
+  const sB = Math.max(1, Number(b.currentSeason ?? b.season ?? (compB > 0 ? compB : 1)) || 1);
+  const eA = Math.max(0, Number(a.currentEpisode ?? a.episode ?? a.watchedCount ?? a.proposedWatched ?? 0) || 0);
+  const eB = Math.max(0, Number(b.currentEpisode ?? b.episode ?? b.watchedCount ?? b.proposedWatched ?? 0) || 0);
+
+  const effectiveSA = Math.max(sA, compA);
+  const effectiveSB = Math.max(sB, compB);
+  if (effectiveSA !== effectiveSB) return effectiveSA - effectiveSB;
+  if (sA !== sB) return sA - sB;
+  if (eA !== eB) return eA - eB;
+  return compA - compB;
+}
+
+/**
+ * Merges a cross-source duplicate into an existing ledger entry:
+ * - Preserves highest watched (season, episode) progress
+ * - Unions completed seasons & keeps max totalReleasedSeasons
+ * - Preserves user-corrected media type (userCorrectedType)
+ * - Enforces season-aware partial completion status
+ */
+export function mergeCrossSourceEntry(existing, incoming, { now = new Date().toISOString() } = {}) {
+  if (!existing) return enforceSeasonAwareStatus(withExternalIds(incoming));
+  if (!incoming) return enforceSeasonAwareStatus(withExternalIds(existing));
+
+  const base = mergeMediaRecord(existing, incoming, { preserveUserFields: true });
+
+  let resolvedType;
+  let userCorrectedType = false;
+  if (existing.userCorrectedType) {
+    resolvedType = existing.mediaType || existing.category || "tv";
+    userCorrectedType = true;
+  } else if (incoming.userCorrectedType) {
+    resolvedType = incoming.category || incoming.mediaType || existing.mediaType || "tv";
+    userCorrectedType = true;
+  } else {
+    resolvedType = existing.mediaType || existing.category || incoming.category || incoming.mediaType || "tv";
+  }
+
+  const isEpisodic = isEpisodicMediaType(resolvedType);
+  const completedUnion = Array.from(
+    new Set([
+      ...normalizeCompletedSeasonNumbers(existing),
+      ...normalizeCompletedSeasonNumbers(incoming)
+    ])
+  ).sort((a, b) => a - b);
+
+  const totalReleasedSeasons = Math.max(
+    Number(existing.totalReleasedSeasons || existing.seasons || 0) || 0,
+    Number(incoming.totalReleasedSeasons || incoming.seasons || 0) || 0
+  );
+
+  const sExist = Math.max(1, Number(existing.currentSeason ?? existing.season ?? 1) || 1);
+  const sIn = Math.max(1, Number(incoming.currentSeason ?? incoming.season ?? 1) || 1);
+  const epExist = Math.max(0, Number(existing.currentEpisode ?? existing.episode ?? 0) || 0);
+  const epIn = Math.max(0, Number(incoming.currentEpisode ?? incoming.episode ?? incoming.proposedWatched ?? incoming.watchedCount ?? 0) || 0);
+
+  let currentSeason = sExist;
+  let currentEpisode = epExist;
+  if (!isEpisodic) {
+    currentSeason = 0;
+    currentEpisode = Math.max(epExist, epIn);
+  } else if (sIn > sExist) {
+    currentSeason = sIn;
+    currentEpisode = epIn;
+  } else if (sExist > sIn) {
+    currentSeason = sExist;
+    currentEpisode = epExist;
+  } else {
+    currentSeason = sExist;
+    currentEpisode = Math.max(epExist, epIn);
+  }
+
+  const totalEpisodes = Math.max(
+    Number(existing.totalEpisodes || 0) || 0,
+    Number(incoming.totalEpisodes || incoming.episodes || 0) || 0,
+    currentEpisode
+  );
+
+  const statusA = String(existing.watchStatus || "").toLowerCase();
+  const statusB = String(incoming.watchStatus || incoming.proposedStatus || "").toLowerCase();
+  let mergedStatus = "planned";
+  if (statusA === "completed" || statusB === "completed") mergedStatus = "completed";
+  else if (statusA === "watching" || statusB === "watching" || currentEpisode > 0) mergedStatus = "watching";
+  else if (statusA || statusB) mergedStatus = statusA || statusB;
+
+  const remainingSeasonsStatus =
+    existing.remainingSeasonsStatus === "planned" || incoming.remainingSeasonsStatus === "planned"
+      ? (statusA === "watching" || statusB === "watching" ? "watching" : "planned")
+      : (existing.remainingSeasonsStatus || incoming.remainingSeasonsStatus || "watching");
+
+  return enforceSeasonAwareStatus({
+    ...base,
+    mediaType: resolvedType,
+    category: resolvedType,
+    ...(userCorrectedType ? { userCorrectedType: true } : {}),
+    year: existing.year || incoming.year || extractReleaseYear(existing) || extractReleaseYear(incoming) || "",
+    poster: existing.poster || incoming.poster || "",
+    genres: Array.isArray(existing.genres) && existing.genres.length ? existing.genres : (incoming.genres || []),
+    userScore: Number(existing.userScore || 0) || Number(incoming.userScore || 0),
+    watchStatus: mergedStatus,
+    remainingSeasonsStatus,
+    ...(isEpisodic ? { currentSeason } : {}),
+    currentEpisode,
+    totalEpisodes,
+    ...(completedUnion.length > 0 ? { completedSeasonNumbers: completedUnion, completedSeasons: completedUnion.length } : {}),
+    ...(totalReleasedSeasons > 0 ? { totalReleasedSeasons, seasons: totalReleasedSeasons } : {}),
+    updatedAt: now
+  });
 }
 
 export function dedupeByExternalIds(items = [], { preserveUserFields = false } = {}) {

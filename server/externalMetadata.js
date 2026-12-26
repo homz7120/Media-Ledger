@@ -3,7 +3,11 @@ import {
   isPlaceholderOverview,
   normalizeYouTubeTrailer
 } from "../src/mediaDetails.js";
-import { extractExternalIds } from "../src/externalIds.js";
+import { extractAnilistId, extractExternalIds } from "../src/externalIds.js";
+import {
+  computeSeasonCountFromAniListRelations,
+  countReleasedTmdbSeasons
+} from "../src/seasonAwareness.js";
 import { defaultDb } from "./db.js";
 
 const DEFAULT_UA = "MediaLedger/3.1 (https://github.com/homz7120/Media-Ledger)";
@@ -617,6 +621,7 @@ const ANILIST_MEDIA_FIELDS = `
   id
   idMal
   type
+  format
   isAdult
   siteUrl
   title { romaji english native }
@@ -635,6 +640,22 @@ const ANILIST_MEDIA_FIELDS = `
   trailer { id site thumbnail }
   studios(isMain: true) { nodes { name } }
   staff(perPage: 4, sort: RELEVANCE) { edges { node { name { full } } } }
+  relations {
+    edges {
+      relationType(version: 2)
+      node {
+        id
+        idMal
+        type
+        format
+        status
+        episodes
+        seasonYear
+        startDate { year }
+        title { english romaji native }
+      }
+    }
+  }
 `;
 
 export function normalizeAniListMedia(m, fallbackType = "anime") {
@@ -660,9 +681,11 @@ export function normalizeAniListMedia(m, fallbackType = "anime") {
     HIATUS: "hiatus",
     CANCELLED: "cancelled"
   };
+  const seasonInfo = !isManga ? computeSeasonCountFromAniListRelations(m) : { totalReleasedSeasons: 0 };
 
   return {
     id: isManga ? `anilist-manga:${m.id}` : `anilist:${m.id}`,
+    anilist_id: String(m.id),
     sourceId: String(m.id),
     ...(malId ? { mal_id: malId } : {}),
     provider: isManga ? "anilist-manga" : "anilist",
@@ -682,6 +705,13 @@ export function normalizeAniListMedia(m, fallbackType = "anime") {
     authors,
     episodes: Number(isManga ? m.chapters : m.episodes) || null,
     volumes: isManga ? Number(m.volumes || 0) || null : null,
+    ...(seasonInfo.totalReleasedSeasons > 0
+      ? {
+          seasons: seasonInfo.totalReleasedSeasons,
+          totalReleasedSeasons: seasonInfo.totalReleasedSeasons,
+          seasonSource: "anilist"
+        }
+      : {}),
     runtime: !isManga && m.duration ? `${m.duration} min` : "",
     status: statusMap[m.status] || "unknown",
     network: (isManga ? authors : studios).join(", "),
@@ -838,6 +868,7 @@ export async function resolveExternalMetadata(
     provider = "",
     sourceId = "",
     mal_id: inputMalId = "",
+    anilist_id: inputAnilistId = "",
     tmdb_id: inputTmdbId = "",
     imdb_id: inputImdbId = "",
     imdbId: inputImdbIdAlt = "",
@@ -859,8 +890,7 @@ export async function resolveExternalMetadata(
   const providersUsed = [];
   const enriched = {};
   const idStr = String(id || "");
-  const anilistIdMatch = idStr.match(/^anilist(?:-manga)?:(\d+)$/i);
-  const anilistId = anilistIdMatch?.[1] || "";
+  const anilistId = extractAnilistId({ id, provider, sourceId, anilist_id: inputAnilistId }) || "";
   const knownIds = extractExternalIds({
     id,
     provider,
@@ -954,9 +984,104 @@ export async function resolveExternalMetadata(
         status: animeNorm.status,
         network: animeNorm.network,
         poster: animeNorm.poster,
-        backdrop: animeNorm.backdrop
+        backdrop: animeNorm.backdrop,
+        ...(animeNorm.anilist_id ? { anilist_id: animeNorm.anilist_id } : {})
       });
     }
+    if (anilistId && !enriched.anilist_id) {
+      enriched.anilist_id = anilistId;
+    }
+
+    // Season-aware completion: TMDB is primary source of truth; AniList SEQUEL relations are fallback.
+    if (hasTMDB && typeof tmdbRequest === "function") {
+      try {
+        let tmdbTvId = knownIds.tmdb_id || "";
+        const lookupImdbId = knownIds.imdb_id || "";
+        if (!tmdbTvId && lookupImdbId) {
+          const found = await cache.getOrLoad(
+            `tmdb:find:${lookupImdbId}`,
+            () => tmdbRequest(`/find/${lookupImdbId}`, { external_source: "imdb_id" }),
+            30 * 60 * 1000
+          );
+          if (found?.tv_results?.[0]?.id) tmdbTvId = String(found.tv_results[0].id);
+        }
+        const searchTitle = String(title || animeNorm?.title || "").trim();
+        if (!tmdbTvId && searchTitle) {
+          const searchRes = await cache.getOrLoad(
+            `tmdb:anime-seasons:search:${normMatchText(searchTitle)}:${year || ""}`,
+            () =>
+              tmdbRequest("/search/tv", {
+                query: searchTitle,
+                include_adult: false,
+                language: "en-US",
+                ...(year && /^\d{4}$/.test(String(year).slice(0, 4))
+                  ? { first_air_date_year: String(year).slice(0, 4) }
+                  : {})
+              }),
+            30 * 60 * 1000
+          );
+          const match = pickBestTitleMatch(searchRes?.results || [], {
+            title: searchTitle,
+            originalTitle: originalTitle || animeNorm?.originalTitle || "",
+            year
+          });
+          if (match?.id) tmdbTvId = String(match.id);
+        }
+        if (tmdbTvId) {
+          const tmdbTv = await cache.getOrLoad(
+            `tmdb:anime-seasons:tv:${tmdbTvId}`,
+            () => tmdbRequest(`/tv/${tmdbTvId}`, { language: "en-US" }),
+            30 * 60 * 1000
+          );
+          const { totalReleasedSeasons } = countReleasedTmdbSeasons(tmdbTv);
+          if (totalReleasedSeasons > 0) {
+            enriched.tmdb_id = String(tmdbTvId);
+            enriched.totalReleasedSeasons = totalReleasedSeasons;
+            enriched.seasons = totalReleasedSeasons;
+            enriched.seasonSource = "tmdb";
+          }
+          if (tmdbTv?.external_ids?.imdb_id && !enriched.imdb_id) {
+            enriched.imdb_id = String(tmdbTv.external_ids.imdb_id).toLowerCase();
+            enriched.imdbId = enriched.imdb_id;
+          }
+        }
+      } catch {
+        // fall through to AniList SEQUEL fallback
+      }
+    }
+
+    if (!enriched.totalReleasedSeasons) {
+      if (Number(animeNorm?.totalReleasedSeasons || 0) > 0) {
+        enriched.totalReleasedSeasons = Number(animeNorm.totalReleasedSeasons);
+        enriched.seasons = Number(animeNorm.totalReleasedSeasons);
+        enriched.seasonSource = "anilist";
+      } else {
+        try {
+          const alSeasons = await fetchAniListFallback({
+            mediaType: "anime",
+            malId: enriched.mal_id || knownIds.mal_id,
+            anilistId: enriched.anilist_id || anilistId,
+            title,
+            originalTitle,
+            year,
+            fetchImpl,
+            cache,
+            preferFresh
+          });
+          if (alSeasons?.anilist_id && !enriched.anilist_id) {
+            enriched.anilist_id = alSeasons.anilist_id;
+          }
+          if (Number(alSeasons?.totalReleasedSeasons || 0) > 0) {
+            enriched.totalReleasedSeasons = Number(alSeasons.totalReleasedSeasons);
+            enriched.seasons = Number(alSeasons.totalReleasedSeasons);
+            enriched.seasonSource = "anilist";
+          }
+        } catch {
+          // leave season count unset if AniList unavailable
+        }
+      }
+    }
+
     return { item: enriched, providersUsed };
   }
 
@@ -1117,7 +1242,16 @@ export async function resolveExternalMetadata(
         backdrop: tmdbDetails.backdrop_path ? `https://image.tmdb.org/t/p/w1280${tmdbDetails.backdrop_path}` : undefined,
         genres: Array.isArray(tmdbDetails.genres) ? tmdbDetails.genres.map((g) => g.name).filter(Boolean) : undefined,
         runtime: tmdbDetails.runtime || tmdbDetails.episode_run_time?.[0] || undefined,
-        seasons: tmdbDetails.number_of_seasons || undefined,
+        ...(() => {
+          if (mediaType !== "tv") return { seasons: tmdbDetails.number_of_seasons || undefined };
+          const { totalReleasedSeasons } = countReleasedTmdbSeasons(tmdbDetails);
+          return {
+            seasons: totalReleasedSeasons || tmdbDetails.number_of_seasons || undefined,
+            ...(totalReleasedSeasons > 0
+              ? { totalReleasedSeasons, seasonSource: "tmdb" }
+              : {})
+          };
+        })(),
         episodes: tmdbDetails.number_of_episodes || undefined,
         network: (tmdbDetails.networks || []).map((n) => n.name).join(", ") || undefined,
         url: `https://www.themoviedb.org/${tmdbType}/${tmdbId}`,

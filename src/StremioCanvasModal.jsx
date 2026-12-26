@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Layers3,
   ListFilter,
   Loader2,
   LogOut,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Tv,
   Undo2,
@@ -24,42 +26,49 @@ import {
   STREMIO_EMAIL_STORAGE,
   stremioLogin
 } from "./stremioSync.js";
-
-function itemKey(item) {
-  return String(item._kind === "update" ? item.libraryId : item.stremioId);
-}
+import {
+  enforceSeasonAwareStatus,
+  evaluateSeasonCompletion,
+  isEpisodicMediaType
+} from "./seasonAwareness.js";
 
 function hydrateQueueItems(diff) {
   if (!diff) return [];
-  const upd = (diff.updates || []).map((u) => ({
-    ...u,
-    _kind: "update",
-    _key: String(u.libraryId),
-    category: u.category || "tv",
-    proposedStatus: u.proposedStatus || "watching",
-    season: Number(u.season || (u.category === "movie" ? 0 : 1)),
-    episode: Number(u.episode ?? u.proposedWatched ?? 0)
-  }));
-  const nw = (diff.newItems || []).map((n) => ({
-    ...n,
-    _kind: "new",
-    _key: String(n.stremioId),
-    category: n.category || "tv",
-    proposedStatus: n.proposedStatus || (n.isAmbiguous ? "planned" : "watching"),
-    season: Number(n.season || (n.category === "movie" ? 0 : 1)),
-    episode: Number(n.episode ?? n.watchedCount ?? 0)
-  }));
+  const upd = (diff.updates || []).map((u) =>
+    enforceSeasonAwareStatus({
+      ...u,
+      _kind: "update",
+      _key: String(u.libraryId),
+      category: u.category || "tv",
+      proposedStatus: u.proposedStatus || "watching",
+      season: Number(u.season || (u.category === "movie" ? 0 : 1)),
+      episode: Number(u.episode ?? u.proposedWatched ?? 0)
+    })
+  );
+  const nw = (diff.newItems || []).map((n) =>
+    enforceSeasonAwareStatus({
+      ...n,
+      _kind: "new",
+      _key: String(n.stremioId),
+      category: n.category || "tv",
+      proposedStatus: n.proposedStatus || (n.isAmbiguous ? "planned" : "watching"),
+      season: Number(n.season || (n.category === "movie" ? 0 : 1)),
+      episode: Number(n.episode ?? n.watchedCount ?? 0)
+    })
+  );
   return [...upd, ...nw];
 }
 
 export default function StremioCanvasModal({
   library,
   initialDiff,
+  sourceLabel = "",
   lastBatch = null,
   lang = "ar",
   onDiffUpdated,
   onApply,
   onUndoLastBatch,
+  onOpenPlatformImport,
   onClose
 }) {
   const isAr = lang === "ar";
@@ -73,8 +82,13 @@ export default function StremioCanvasModal({
   const [queue, setQueue] = useState(() => hydrateQueueItems(initialDiff));
   const [mode, setMode] = useState("choose"); // "choose" | "triage"
   const [searchTerm, setSearchTerm] = useState("");
-  const [filter, setFilter] = useState("all"); // "all" | "needs-review" | "no-progress" | "updates" | "new"
+  const [filter, setFilter] = useState("all"); // "all" | "needs-review" | "partial-seasons" | "no-progress" | "updates" | "new"
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [activeSource, setActiveSource] = useState(sourceLabel);
+
+  useEffect(() => {
+    setActiveSource(sourceLabel);
+  }, [sourceLabel]);
 
   useEffect(() => {
     if (initialDiff) {
@@ -89,6 +103,7 @@ export default function StremioCanvasModal({
     try {
       const { items } = await fetchStremioWatched(key);
       const computed = buildMediaStremioDiff(items, library);
+      setActiveSource("");
       setDiff(computed);
       setQueue(hydrateQueueItems(computed));
       setSelectedIds(new Set());
@@ -131,34 +146,39 @@ export default function StremioCanvasModal({
 
   const counts = useMemo(() => {
     let needsReview = 0;
+    let partialSeasons = 0;
     let noProgress = 0;
     let updatesCount = 0;
     let newCount = 0;
     let skipped = 0;
     for (const item of queue) {
-      if (item.needsReview || item.isAmbiguous || item.autoGuessed) needsReview++;
+      const sEval = evaluateSeasonCompletion(item, lang);
+      if (sEval.isPartiallyCompleted) partialSeasons++;
+      if (item.needsReview || item.isAmbiguous || item.autoGuessed || sEval.isPartiallyCompleted) needsReview++;
       if (!item.hasEpisodeProgress) noProgress++;
       if (item._kind === "update") updatesCount++;
       else newCount++;
       if (item.proposedStatus === "skip") skipped++;
     }
-    return { total: queue.length, needsReview, noProgress, updatesCount, newCount, skipped };
-  }, [queue]);
+    return { total: queue.length, needsReview, partialSeasons, noProgress, updatesCount, newCount, skipped };
+  }, [queue, lang]);
 
   const filteredQueue = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return queue.filter((item) => {
-      if (filter === "needs-review" && !(item.needsReview || item.isAmbiguous || item.autoGuessed)) return false;
+      const sEval = evaluateSeasonCompletion(item, lang);
+      if (filter === "needs-review" && !(item.needsReview || item.isAmbiguous || item.autoGuessed || sEval.isPartiallyCompleted)) return false;
+      if (filter === "partial-seasons" && !sEval.isPartiallyCompleted) return false;
       if (filter === "no-progress" && item.hasEpisodeProgress) return false;
       if (filter === "updates" && item._kind !== "update") return false;
       if (filter === "new" && item._kind !== "new") return false;
       if (q) {
-        const hay = `${item.title || ""} ${item.stremioId || ""} ${item.libraryId || ""}`.toLowerCase();
+        const hay = `${item.title || ""} ${item.stremioId || ""} ${item.libraryId || ""} ${item.sourcePlatform || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [queue, filter, searchTerm]);
+  }, [queue, filter, searchTerm, lang]);
 
   const updateItem = (key, patch) => {
     setQueue((prev) =>
@@ -171,13 +191,37 @@ export default function StremioCanvasModal({
             next.totalEpisodes = 1;
             next.season = 0;
             next.episode = 0;
+            next.completedSeasonNumbers = [];
+            next.completedSeasons = 0;
           } else if (next.season === 0) {
             next.season = 1;
           }
         }
-        return next;
+        if (patch.proposedStatus === "planned" || patch.proposedStatus === "watching") {
+          next.remainingSeasonsStatus = patch.proposedStatus;
+        }
+        return enforceSeasonAwareStatus(next);
       })
     );
+  };
+
+  const toggleCompletedSeason = (item, seasonNum) => {
+    const current = Array.isArray(item.completedSeasonNumbers) ? [...item.completedSeasonNumbers] : [];
+    const exists = current.includes(seasonNum);
+    const nextNums = exists
+      ? current.filter((n) => n !== seasonNum)
+      : [...current, seasonNum].sort((a, b) => a - b);
+    const totalReleased = Math.max(Number(item.totalReleasedSeasons || item.seasons || 1), seasonNum);
+    const nextStatus = nextNums.length >= totalReleased
+      ? "completed"
+      : (item.proposedStatus === "completed" ? (item.remainingSeasonsStatus || "watching") : item.proposedStatus);
+    updateItem(item._key, {
+      totalReleasedSeasons: totalReleased,
+      seasons: totalReleased,
+      completedSeasonNumbers: nextNums,
+      completedSeasons: nextNums.length,
+      proposedStatus: nextStatus
+    });
   };
 
   const toggleSelect = (key) => {
@@ -269,20 +313,23 @@ export default function StremioCanvasModal({
     >
       <section
         className="settings-modal"
-        style={{ maxWidth: "780px", width: "min(96vw, 780px)" }}
+        style={{ maxWidth: "820px", width: "min(96vw, 820px)" }}
         role="dialog"
         aria-modal="true"
-        aria-label={isAr ? "مزامنة Stremio" : "Stremio Staging Queue"}
+        aria-label={isAr ? "قائمة الانتظار والفرز" : "Staging & Triage Queue"}
         dir={isAr ? "rtl" : "ltr"}
       >
         <div className="settings-heading">
           <div>
-            <p className="eyebrow"><Tv size={13} /> STREMIO STAGING QUEUE</p>
-            <h2>{isAr ? "مزامنة وفرز Stremio" : "Stremio Sync & Smart Triage"}</h2>
+            <p className="eyebrow">
+              <Tv size={13} /> STAGING &amp; TRIAGE QUEUE
+              {activeSource ? ` · ${activeSource}` : ""}
+            </p>
+            <h2>{isAr ? "مزامنة وفرز Stremio والمنصات" : "Stremio & Cross-Source Triage"}</h2>
             <p>
               {isAr
-                ? "لا تُحفظ العناصر تلقائياً أبداً — تُعرض فقط الأعمال الجديدة أو المتغيرة للمراجعة."
-                : "Nothing is auto-inserted into your ledger — only new or changed items are staged for review."}
+                ? "لا تُحفظ العناصر تلقائياً — تُراجع فقط الأعمال الجديدة/المتغيرة مع الوعي بالمواسم ومنع التكرار."
+                : "Nothing is auto-inserted — only new/changed items are staged with season-aware completion and cross-source dedup."}
             </p>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close">
@@ -290,8 +337,43 @@ export default function StremioCanvasModal({
           </button>
         </div>
 
-        {/* Account bar / login */}
-        {!authKey ? (
+        {/* Source switchers */}
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "12px", padding: "10px 12px", borderRadius: "12px", background: "rgba(255,255,255,0.04)" }}>
+          {authKey ? (
+            <span style={{ fontSize: "0.82rem" }}>
+              {isAr ? "Stremio:" : "Stremio:"} <b>{emailSaved || "Connected"}</b>
+            </span>
+          ) : (
+            <span style={{ fontSize: "0.8rem", opacity: 0.8 }}>
+              {isAr ? "اربط Stremio أو استورد من Crunchyroll / AniList / MAL" : "Connect Stremio or import safely from Crunchyroll / AniList / MAL"}
+            </span>
+          )}
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {onOpenPlatformImport && (
+              <button type="button" className="button button-secondary" onClick={onOpenPlatformImport} style={{ fontSize: "0.76rem", padding: "6px 10px" }}>
+                <ShieldCheck size={13} />
+                <span>{isAr ? "Crunchyroll / AniList / MAL" : "Crunchyroll / AniList / MAL"}</span>
+              </button>
+            )}
+            {authKey && (
+              <>
+                <button type="button" className="button button-secondary" disabled={loading} onClick={() => runSync(authKey)} style={{ fontSize: "0.76rem", padding: "6px 10px" }}>
+                  {loading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                  <span>{isAr ? "فحص الآن" : "Scan Diff"}</span>
+                </button>
+                <button type="button" className="button button-secondary" disabled={loading} onClick={() => { clearStremioIgnored(); runSync(authKey); }} style={{ fontSize: "0.76rem", padding: "6px 10px" }}>
+                  {isAr ? "إعادة ضبط المتجاهَل" : "Reset Skipped"}
+                </button>
+                <button type="button" className="button button-secondary" onClick={handleLogout} style={{ fontSize: "0.76rem", padding: "6px 10px" }}>
+                  <LogOut size={13} /> <span>{isAr ? "فصل" : "Disconnect"}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Stremio Login (only when not logged in and no staged queue from another source) */}
+        {!authKey && counts.total === 0 && (
           <form onSubmit={handleLogin} style={{ display: "grid", gap: "10px", marginTop: "12px" }}>
             <input
               type="email"
@@ -314,24 +396,6 @@ export default function StremioCanvasModal({
               <span>{loading ? (isAr ? "جارٍ الاتصال والفحص..." : "Connecting & scanning...") : (isAr ? "تسجيل الدخول وفحص الجديد" : "Sign In & Scan Diff")}</span>
             </button>
           </form>
-        ) : (
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "12px", padding: "10px 12px", borderRadius: "12px", background: "rgba(255,255,255,0.04)" }}>
-            <span style={{ fontSize: "0.82rem" }}>
-              {isAr ? "الحساب:" : "Account:"} <b>{emailSaved || "Stremio"}</b>
-            </span>
-            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-              <button type="button" className="button button-secondary" disabled={loading} onClick={() => runSync(authKey)}>
-                {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                <span>{isAr ? "فحص الآن" : "Scan Diff"}</span>
-              </button>
-              <button type="button" className="button button-secondary" disabled={loading} onClick={() => { clearStremioIgnored(); runSync(authKey); }}>
-                {isAr ? "إعادة ضبط المتجاهَل" : "Reset Skipped"}
-              </button>
-              <button type="button" className="button button-secondary" onClick={handleLogout}>
-                <LogOut size={14} /> <span>{isAr ? "فصل" : "Disconnect"}</span>
-              </button>
-            </div>
-          </div>
         )}
 
         {/* Undo Last Import banner */}
@@ -362,7 +426,7 @@ export default function StremioCanvasModal({
             <span style={{ fontSize: "0.85rem" }}>
               {isAr
                 ? "مكتبتك محدّثة بالكامل! لا توجد أعمال جديدة أو متغيرة للمراجعة."
-                : "Your ledger is up to date! No new or changed Stremio items to review."}
+                : "Your ledger is up to date! No new or changed items to review."}
             </span>
           </div>
         )}
@@ -377,8 +441,8 @@ export default function StremioCanvasModal({
               </div>
               <p style={{ margin: 0, fontSize: "0.78rem", opacity: 0.85, lineHeight: 1.55 }}>
                 {isAr
-                  ? `استيراد سريع لجميع العناصر (${counts.total}) باستخدام التخمين التلقائي والإعدادات الافتراضية.`
-                  : `Rapidly import all ${counts.total} staged items using auto-guesses and default statuses.`}
+                  ? `استيراد سريع لجميع العناصر (${counts.total}) باستخدام التخمين التلقائي والإعدادات الافتراضية ومنع التكرار.`
+                  : `Rapidly import all ${counts.total} staged items using auto-guesses, defaults, and cross-source dedup.`}
               </p>
               <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", fontSize: "0.73rem", padding: "7px 9px", borderRadius: "8px", background: "rgba(245,158,11,0.12)", color: "#fcd34d" }}>
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: "1px" }} />
@@ -401,13 +465,18 @@ export default function StremioCanvasModal({
               </div>
               <p style={{ margin: 0, fontSize: "0.78rem", opacity: 0.85, lineHeight: 1.55 }}>
                 {isAr
-                  ? "مراجعة سريعة ببطاقات مريحة للجوال مع بحث وفلاتر وتحديد متعدد لتصنيف الأنمي والمسلسلات والأفلام وتحديد الحلقة."
-                  : "Mobile-friendly card list with search, filters, and multi-select batch actions to classify Anime/Series/Movie and set episode progress."}
+                  ? "مراجعة سريعة ببطاقات مريحة للجوال مع تتبّع المواسم المكتملة والمتاحة وبحث وفلاتر وتحديد متعدد."
+                  : "Mobile-friendly card list with season-aware completion controls, search, filters, and multi-select batch actions."}
               </p>
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", fontSize: "0.72rem" }}>
                 <span style={{ padding: "3px 8px", borderRadius: "99px", background: "rgba(255,255,255,0.08)" }}>
                   {isAr ? `المجموع: ${counts.total}` : `Total: ${counts.total}`}
                 </span>
+                {counts.partialSeasons > 0 && (
+                  <span style={{ padding: "3px 8px", borderRadius: "99px", background: "rgba(56,189,248,0.2)", color: "#7dd3fc" }}>
+                    {isAr ? `مواسم جزئية: ${counts.partialSeasons}` : `Partial Seasons: ${counts.partialSeasons}`}
+                  </span>
+                )}
                 {counts.needsReview > 0 && (
                   <span style={{ padding: "3px 8px", borderRadius: "99px", background: "rgba(245,158,11,0.2)", color: "#fcd34d" }}>
                     {isAr ? `يحتاج مراجعة: ${counts.needsReview}` : `Needs Review: ${counts.needsReview}`}
@@ -425,7 +494,6 @@ export default function StremioCanvasModal({
         {/* Option B: Smart Triage Card List */}
         {counts.total > 0 && mode === "triage" && (
           <div style={{ marginTop: "14px", display: "grid", gap: "10px" }}>
-            {/* Search & filters */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
               <div style={{ flex: "1 1 180px", position: "relative" }}>
                 <Search size={14} style={{ position: "absolute", top: "50%", transform: "translateY(-50%)", [isAr ? "right" : "left"]: "10px", opacity: 0.6 }} />
@@ -446,6 +514,9 @@ export default function StremioCanvasModal({
               {[
                 { id: "all", label: isAr ? `الكل (${counts.total})` : `All (${counts.total})` },
                 { id: "needs-review", label: isAr ? `يحتاج مراجعة (${counts.needsReview})` : `Needs Review (${counts.needsReview})` },
+                ...(counts.partialSeasons > 0
+                  ? [{ id: "partial-seasons", label: isAr ? `مواسم جزئية (${counts.partialSeasons})` : `Partial Seasons (${counts.partialSeasons})` }]
+                  : []),
                 { id: "no-progress", label: isAr ? `بدون تقدم حلقات (${counts.noProgress})` : `No Episode Progress (${counts.noProgress})` },
                 { id: "updates", label: isAr ? `تحديثات (${counts.updatesCount})` : `Updates (${counts.updatesCount})` },
                 { id: "new", label: isAr ? `جديد (${counts.newCount})` : `New (${counts.newCount})` }
@@ -484,7 +555,7 @@ export default function StremioCanvasModal({
             </div>
 
             {/* Responsive card list */}
-            <div style={{ maxHeight: "360px", overflowY: "auto", display: "grid", gap: "8px", paddingInlineEnd: "2px" }}>
+            <div style={{ maxHeight: "380px", overflowY: "auto", display: "grid", gap: "8px", paddingInlineEnd: "2px" }}>
               {filteredQueue.length === 0 ? (
                 <div style={{ padding: "14px", textAlign: "center", opacity: 0.7, fontSize: "0.82rem" }}>
                   {isAr ? "لا توجد عناصر مطابقة للفلتر." : "No items match this filter."}
@@ -493,6 +564,12 @@ export default function StremioCanvasModal({
                 filteredQueue.map((item) => {
                   const isSkipped = item.proposedStatus === "skip";
                   const isAmbiguous = item.isAmbiguous || !item.hasEpisodeProgress;
+                  const seasonEval = evaluateSeasonCompletion(item, lang);
+                  const episodic = isEpisodicMediaType(item.category);
+                  const totalReleased = Math.max(0, Number(item.totalReleasedSeasons || item.seasons || 0) || 0);
+                  const completedNums = seasonEval.completedSeasonNumbers || [];
+                  const disableFullCompleted =
+                    seasonEval.isPartiallyCompleted;
                   return (
                     <div
                       key={item._key}
@@ -503,7 +580,11 @@ export default function StremioCanvasModal({
                         borderRadius: "12px",
                         opacity: isSkipped ? 0.55 : 1,
                         background: isAmbiguous ? "rgba(245,158,11,0.08)" : "rgba(255,255,255,0.04)",
-                        border: isAmbiguous ? "1px solid rgba(245,158,11,0.35)" : "1px solid rgba(255,255,255,0.08)"
+                        border: seasonEval.isPartiallyCompleted
+                          ? "1px solid rgba(56,189,248,0.4)"
+                          : isAmbiguous
+                            ? "1px solid rgba(245,158,11,0.35)"
+                            : "1px solid rgba(255,255,255,0.08)"
                       }}
                     >
                       <div style={{ display: "flex", gap: "10px", alignItems: "flex-start" }}>
@@ -518,14 +599,27 @@ export default function StremioCanvasModal({
                           <img src={item.poster} alt="" style={{ width: "38px", height: "54px", objectFit: "cover", borderRadius: "7px", flexShrink: 0 }} />
                         )}
                         <div style={{ flex: 1, minWidth: 0, display: "grid", gap: "4px" }}>
-                          <div style={{ fontWeight: 700, fontSize: "0.88rem", lineHeight: 1.3 }}>{item.title}</div>
+                          <div style={{ fontWeight: 700, fontSize: "0.88rem", lineHeight: 1.3 }}>
+                            {item.title}
+                            {item.year ? <span style={{ opacity: 0.65, fontWeight: 400 }}> ({item.year})</span> : null}
+                          </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", fontSize: "0.7rem" }}>
                             <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(255,255,255,0.09)" }}>
                               {item._kind === "update" ? (isAr ? "تحديث" : "Update") : (isAr ? "جديد" : "New")} · {catLabel(item.category)}
                             </span>
+                            {item.sourcePlatform && (
+                              <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(52,211,153,0.16)", color: "#6ee7b7" }}>
+                                {item.sourcePlatform}
+                              </span>
+                            )}
                             {item.autoGuessed && (
                               <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(124,92,255,0.25)", color: "#ddd6fe", display: "inline-flex", alignItems: "center", gap: "3px" }}>
                                 <Sparkles size={10} /> {isAr ? "تخمين تلقائي: أنمي" : "Auto-guessed: Anime"}
+                              </span>
+                            )}
+                            {seasonEval.isPartiallyCompleted && (
+                              <span style={{ padding: "2px 8px", borderRadius: "99px", background: "rgba(56,189,248,0.2)", color: "#7dd3fc", display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 600 }}>
+                                <Layers3 size={10} /> {seasonEval.badgeText}
                               </span>
                             )}
                             {isAmbiguous && (
@@ -536,6 +630,7 @@ export default function StremioCanvasModal({
                             {item._kind === "update" && (
                               <span style={{ opacity: 0.78 }}>
                                 {item.currentWatched} ← <b>{item.proposedWatched}</b>
+                                {item.matchedBy === "title+year" ? (isAr ? " (دمج بالاسم+السنة)" : " (title+year match)") : ""}
                               </span>
                             )}
                           </div>
@@ -547,7 +642,7 @@ export default function StremioCanvasModal({
                         <select
                           aria-label={isAr ? "النوع" : "Media Type"}
                           value={item.category}
-                          onChange={(e) => updateItem(item._key, { category: e.target.value })}
+                          onChange={(e) => updateItem(item._key, { category: e.target.value, userCorrectedType: true })}
                           style={{ padding: "6px 8px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(15,23,42,0.85)", color: "inherit", fontSize: "0.78rem" }}
                         >
                           <option value="anime">{isAr ? "أنمي (Anime)" : "Anime"}</option>
@@ -562,12 +657,16 @@ export default function StremioCanvasModal({
                           style={{ padding: "6px 8px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(15,23,42,0.85)", color: "inherit", fontSize: "0.78rem" }}
                         >
                           <option value="watching">{isAr ? "قيد المشاهدة" : "Watching"}</option>
-                          <option value="completed">{isAr ? "مكتمل" : "Completed"}</option>
+                          <option value="completed" disabled={disableFullCompleted}>
+                            {isAr
+                              ? (disableFullCompleted ? "مكتمل (أكمل جميع المواسم أولاً)" : "مكتمل")
+                              : (disableFullCompleted ? "Completed (finish all seasons)" : "Completed")}
+                          </option>
                           <option value="planned">{isAr ? "لاحقاً" : "Plan to Watch"}</option>
                           <option value="skip">{isAr ? "تجاهل" : "Skip"}</option>
                         </select>
 
-                        {item.proposedStatus === "watching" && item.category !== "movie" && (
+                        {item.proposedStatus === "watching" && episodic && (
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.75rem" }}>
                             <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                               <span>{isAr ? "موسم" : "S"}</span>
@@ -594,6 +693,73 @@ export default function StremioCanvasModal({
                           </div>
                         )}
                       </div>
+
+                      {/* Season-Aware controls for TV / Anime */}
+                      {episodic && (
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", paddingTop: "4px", borderTop: "1px dashed rgba(255,255,255,0.08)", fontSize: "0.72rem" }}>
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", opacity: 0.85 }}>
+                            <span>{isAr ? "المواسم الصادرة:" : "Released S:"}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              value={Math.max(1, totalReleased || 1)}
+                              onChange={(e) => {
+                                const v = Math.min(50, Math.max(1, Number(e.target.value) || 1));
+                                updateItem(item._key, { totalReleasedSeasons: v, seasons: v });
+                              }}
+                              style={{ width: "46px", padding: "3px 5px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(0,0,0,0.3)", color: "inherit", fontSize: "0.72rem" }}
+                            />
+                          </label>
+                          {totalReleased > 1 && totalReleased <= 10 ? (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", alignItems: "center" }}>
+                              <span style={{ opacity: 0.72 }}>{isAr ? "المكتملة:" : "Done:"}</span>
+                              {Array.from({ length: totalReleased }, (_, idx) => {
+                                const sNum = idx + 1;
+                                const done = completedNums.includes(sNum);
+                                return (
+                                  <button
+                                    key={sNum}
+                                    type="button"
+                                    onClick={() => toggleCompletedSeason(item, sNum)}
+                                    style={{
+                                      padding: "2px 7px",
+                                      borderRadius: "99px",
+                                      border: done ? "1px solid rgba(52,211,153,0.65)" : "1px solid rgba(255,255,255,0.16)",
+                                      background: done ? "rgba(16,185,129,0.22)" : "rgba(255,255,255,0.04)",
+                                      color: done ? "#6ee7b7" : "inherit",
+                                      cursor: "pointer",
+                                      fontSize: "0.7rem",
+                                      fontWeight: done ? 700 : 400
+                                    }}
+                                  >
+                                    S{sNum}{done ? " ✓" : ""}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : totalReleased > 10 ? (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", opacity: 0.85 }}>
+                              <span>{isAr ? "المكتملة:" : "Completed S:"}</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={totalReleased}
+                                value={completedNums.length}
+                                onChange={(e) => {
+                                  const count = Math.min(totalReleased, Math.max(0, Number(e.target.value) || 0));
+                                  const nums = Array.from({ length: count }, (_, i) => i + 1);
+                                  updateItem(item._key, {
+                                    completedSeasonNumbers: nums,
+                                    completedSeasons: nums.length
+                                  });
+                                }}
+                                style={{ width: "48px", padding: "3px 5px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(0,0,0,0.3)", color: "inherit", fontSize: "0.72rem" }}
+                              />
+                            </label>
+                          ) : null}
+                        </div>
+                      )}
                     </div>
                   );
                 })
