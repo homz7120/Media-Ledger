@@ -155,10 +155,16 @@ export function normalizeCompletedSeasonNumbers(item = {}) {
     const curSeason = Math.max(0, Math.floor(Number(item.currentSeason ?? item.season ?? 0) || 0));
     const status = String(item.watchStatus || item.proposedStatus || "").toLowerCase();
     const curEp = Number(item.currentEpisode ?? item.episode ?? 0) || 0;
-    if (curSeason > 1 && (status === "watching" || curEp > 0)) {
+    if (status === "completed") {
+      if (totalReleased === 1) {
+        set.add(1);
+      } else if (totalReleased > 1 && curSeason >= totalReleased) {
+        for (let i = 1; i <= totalReleased; i++) set.add(i);
+      } else if (curSeason > 1 && curSeason < totalReleased) {
+        for (let i = 1; i <= curSeason; i++) set.add(i);
+      }
+    } else if (curSeason > 1 && (status === "watching" || curEp > 0)) {
       for (let i = 1; i < curSeason; i++) set.add(i);
-    } else if (status === "completed" && totalReleased === 1) {
-      set.add(1);
     }
   }
 

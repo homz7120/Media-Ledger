@@ -859,19 +859,15 @@ function App() {
   }, [cloudUser, cloudHydrated]);
 
   const handleApplyStremio = useCallback((updates, newItems, options = {}) => {
-    let committedBatch = null;
-    setLibrary((prev) => {
-      const { nextLibrary, batch } = commitStremioImportBatch(prev, updates, newItems, {
-        mode: options.mode || "triage"
-      });
-      committedBatch = batch;
-      if (batch.total > 0) {
-        saveLastStremioBatch(batch);
-        setStremioLastBatch(batch);
-      }
-      return nextLibrary;
+    const { nextLibrary, batch } = commitStremioImportBatch(library, updates, newItems, {
+      mode: options.mode || "triage"
     });
-    const total = (updates?.length || 0) + (newItems?.length || 0);
+    setLibrary(nextLibrary);
+    if (batch.total > 0) {
+      saveLastStremioBatch(batch);
+      setStremioLastBatch(batch);
+    }
+    const total = batch.total || ((updates?.length || 0) + (newItems?.length || 0));
     setToast(
       lang === "ar"
         ? `تم تطبيق ${total} تحديث من Stremio${options.mode === "quick" ? " (إضافة سريعة)" : ""}`
@@ -888,26 +884,22 @@ function App() {
       localStorage.setItem(STREMIO_SEEN_FP_STORAGE, fp);
       return nextDiff;
     });
-    return committedBatch;
-  }, [lang, setLibrary]);
+    return batch;
+  }, [library, lang, setLibrary]);
 
   const handleUndoStremioBatch = useCallback(() => {
     const batch = stremioLastBatch || loadLastStremioBatch();
     if (!batch) return;
-    let reverted = 0;
-    setLibrary((prev) => {
-      const result = undoStremioImportBatch(prev, batch);
-      reverted = result.revertedCount;
-      return result.nextLibrary;
-    });
+    const { nextLibrary, revertedCount } = undoStremioImportBatch(library, batch);
+    setLibrary(nextLibrary);
     clearLastStremioBatch();
     setStremioLastBatch(null);
     setToast(
       lang === "ar"
-        ? `تم التراجع عن آخر استيراد من Stremio (${reverted || batch.total} عمل)`
-        : `Undid last Stremio import (${reverted || batch.total} items)`
+        ? `تم التراجع عن آخر استيراد من Stremio (${revertedCount || batch.total} عمل)`
+        : `Undid last Stremio import (${revertedCount || batch.total} items)`
     );
-  }, [stremioLastBatch, lang, setLibrary]);
+  }, [library, stremioLastBatch, lang, setLibrary]);
 
   const handleStagePlatformItems = useCallback((importedItems, platformName) => {
     const candidates = toStagingCandidates(importedItems, platformName || "Import");
@@ -934,22 +926,18 @@ function App() {
   const handleImportPlatformItems = useCallback((importedItems, platformName) => {
     const candidates = toStagingCandidates(importedItems, platformName || "Import");
     const staged = buildMediaStremioDiff(candidates, library, { newIds: [], updatesById: {}, stateById: {} });
-    let committedBatch = null;
-    setLibrary((prev) => {
-      const { nextLibrary, batch } = commitStremioImportBatch(prev, staged.updates, staged.newItems, {
-        mode: "quick"
-      });
-      committedBatch = batch;
-      if (batch.total > 0) {
-        saveLastStremioBatch(batch);
-        setStremioLastBatch(batch);
-      }
-      return nextLibrary;
+    const { nextLibrary, batch } = commitStremioImportBatch(library, staged.updates, staged.newItems, {
+      mode: "quick"
     });
+    setLibrary(nextLibrary);
+    if (batch.total > 0) {
+      saveLastStremioBatch(batch);
+      setStremioLastBatch(batch);
+    }
     setToast(
       lang === "ar"
-        ? `تم الاستيراد من ${platformName}: +${committedBatch?.addedIds?.length || 0} جديد و${committedBatch?.updatedPrev?.length || 0} محدث`
-        : `Imported from ${platformName}: +${committedBatch?.addedIds?.length || 0} new, ${committedBatch?.updatedPrev?.length || 0} updated`
+        ? `تم الاستيراد من ${platformName}: +${batch.addedIds.length} جديد و${batch.updatedPrev.length} محدث`
+        : `Imported from ${platformName}: +${batch.addedIds.length} new, ${batch.updatedPrev.length} updated`
     );
   }, [library, lang, setLibrary]);
 

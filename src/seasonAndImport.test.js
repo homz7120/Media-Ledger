@@ -18,6 +18,7 @@ import {
   mergeCrossSourceEntry
 } from "./externalIds.js";
 import {
+  applyBatchTriageAction,
   buildMediaStremioDiff,
   commitStremioImportBatch,
   undoStremioImportBatch
@@ -447,3 +448,243 @@ test("two-step cross-source deduplication matches IDs and title+year, merges hig
   assert.equal(reverted[0].currentSeason, 1);
   assert.equal(reverted[0].currentEpisode, 12);
 });
+
+test("regression: enforceSeasonAwareStatus never downgrades completed movies, single-season shows, or fully completed multi-season shows", () => {
+  const movie = enforceSeasonAwareStatus({
+    id: "tmdb-movie-1",
+    mediaType: "movie",
+    watchStatus: "completed",
+    currentEpisode: 1,
+    totalEpisodes: 1
+  });
+  assert.equal(movie.watchStatus, "completed");
+
+  const singleSeason = enforceSeasonAwareStatus({
+    id: "tmdb-tv-1",
+    mediaType: "tv",
+    watchStatus: "completed",
+    currentSeason: 1,
+    currentEpisode: 10,
+    totalReleasedSeasons: 1
+  });
+  assert.equal(singleSeason.watchStatus, "completed");
+  assert.deepEqual(singleSeason.completedSeasonNumbers, [1]);
+
+  // Multi-season show marked completed at final season without explicit completedSeasonNumbers array
+  const multiSeasonCompleted = enforceSeasonAwareStatus({
+    id: "tmdb-tv-3",
+    mediaType: "tv",
+    watchStatus: "completed",
+    currentSeason: 3,
+    currentEpisode: 24,
+    totalReleasedSeasons: 3
+  });
+  assert.equal(multiSeasonCompleted.watchStatus, "completed");
+  assert.deepEqual(multiSeasonCompleted.completedSeasonNumbers, [1, 2, 3]);
+});
+
+test("regression: findCrossSourceDuplicate avoids same-provider ID collisions and mergeCrossSourceEntry handles higher-season watching and triage re-edits", () => {
+  const movies = [
+    { id: "imdb:tt1111111", imdb_id: "tt1111111", title: "Home", year: "2015", mediaType: "movie" }
+  ];
+  // Different imdb_id with same title+year must NOT collide
+  assert.equal(
+    findCrossSourceDuplicate(movies, { id: "imdb:tt2222222", imdb_id: "tt2222222", title: "Home", year: "2015", mediaType: "movie" }),
+    null
+  );
+  // Different tmdb_id with same title+year must NOT collide
+  const tvList = [{ id: "tmdb-tv-100", tmdb_id: "100", title: "Revenge", year: "2020", mediaType: "tv" }];
+  assert.equal(
+    findCrossSourceDuplicate(tvList, { id: "tmdb-tv-200", tmdb_id: "200", title: "Revenge", year: "2020", mediaType: "tv" }),
+    null
+  );
+
+  // Stale lower-season completed (without totalReleasedSeasons) must NOT override active higher-season watching
+  const mergedActive = mergeCrossSourceEntry(
+    { id: "anilist:50", mediaType: "anime", watchStatus: "completed", currentSeason: 1, currentEpisode: 12 },
+    { id: "tt9999999", mediaType: "tv", watchStatus: "watching", currentSeason: 2, currentEpisode: 5, completedSeasonNumbers: [1] }
+  );
+  assert.equal(mergedActive.currentSeason, 2);
+  assert.equal(mergedActive.currentEpisode, 5);
+  assert.equal(mergedActive.watchStatus, "watching");
+
+  // Explicit Triage re-correction (incoming.userCorrectedType = true) updates type cleanly
+  const reEdited = mergeCrossSourceEntry(
+    { id: "tt100", mediaType: "tv", category: "tv", userCorrectedType: true, currentSeason: 1, currentEpisode: 3 },
+    { id: "tt100", mediaType: "anime", category: "anime", userCorrectedType: true, currentSeason: 1, currentEpisode: 4 }
+  );
+  assert.equal(reEdited.mediaType, "anime");
+  assert.equal(reEdited.userCorrectedType, true);
+});
+
+test("regression: applyBatchTriageAction matches cross-source updates by _key and undo reverts multi-source merges cleanly", () => {
+  const queue = [
+    { _kind: "update", _key: "tt-ledger-1", libraryId: "tt-ledger-1", stremioId: "anilist:555", category: "tv", proposedStatus: "watching" }
+  ];
+  const updated = applyBatchTriageAction(queue, new Set(["tt-ledger-1"]), { category: "anime" });
+  assert.equal(updated[0].category, "anime");
+  assert.equal(updated[0].userCorrectedType, true);
+
+  // Single batch merging existing entry with Stremio update + AniList duplicate, plus brand-new cross-source pair
+  const initial = [
+    {
+      id: "tt-ledger-1",
+      imdb_id: "tt7654321",
+      title: "Vinland Saga",
+      year: "2019",
+      mediaType: "tv",
+      category: "tv",
+      watchStatus: "watching",
+      currentSeason: 1,
+      currentEpisode: 10,
+      completedSeasonNumbers: [],
+      genres: ["Action"]
+    }
+  ];
+  const { nextLibrary, batch } = commitStremioImportBatch(
+    initial,
+    [
+      {
+        libraryId: "tt-ledger-1",
+        stremioId: "tt7654321",
+        category: "tv",
+        season: 1,
+        episode: 24,
+        proposedWatched: 24,
+        proposedStatus: "watching"
+      }
+    ],
+    [
+      {
+        stremioId: "anilist:101348",
+        anilist_id: "101348",
+        title: "Vinland Saga",
+        year: "2019",
+        category: "anime",
+        season: 2,
+        episode: 7,
+        completedSeasonNumbers: [1],
+        totalReleasedSeasons: 2,
+        proposedStatus: "watching"
+      },
+      {
+        stremioId: "tt-brand-new",
+        title: "Solo Leveling",
+        year: "2024",
+        category: "anime",
+        season: 1,
+        episode: 4,
+        proposedStatus: "watching"
+      },
+      {
+        stremioId: "anilist:151807",
+        anilist_id: "151807",
+        title: "Solo Leveling",
+        year: "2024",
+        category: "anime",
+        season: 1,
+        episode: 9,
+        proposedStatus: "watching"
+      }
+    ],
+    { batchId: "batch-multi-source" }
+  );
+
+  assert.equal(nextLibrary.length, 2);
+  const vinland = nextLibrary.find((x) => x.id === "tt-ledger-1");
+  assert.equal(vinland.currentSeason, 2);
+  assert.equal(vinland.currentEpisode, 7);
+  assert.equal(vinland.anilist_id, "101348");
+  const solo = nextLibrary.find((x) => x.id === "tt-brand-new");
+  assert.equal(solo.currentEpisode, 9);
+  assert.equal(solo.anilist_id, "151807");
+
+  const { nextLibrary: reverted, revertedCount } = undoStremioImportBatch(nextLibrary, batch);
+  assert.equal(revertedCount, 2);
+  assert.equal(reverted.length, 1);
+  assert.equal(reverted[0].id, "tt-ledger-1");
+  assert.equal(reverted[0].currentSeason, 1);
+  assert.equal(reverted[0].currentEpisode, 10);
+  assert.equal(reverted[0].anilist_id, undefined);
+});
+
+test("regression: parseCrunchyrollOrPlatformFile preserves title on MyAnimeList XML exports", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<myanimelist>
+  <anime>
+    <series_animedb_id>52991</series_animedb_id>
+    <series_title><![CDATA[Sousou no Frieren]]></series_title>
+    <series_episodes>28</series_episodes>
+    <my_watched_episodes>14</my_watched_episodes>
+    <my_score>9</my_score>
+    <my_status>Watching</my_status>
+  </anime>
+</myanimelist>`;
+  const parsed = parseCrunchyrollOrPlatformFile("animelist.xml", xml);
+  assert.equal(parsed.platform, "MyAnimeList XML");
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].title, "Sousou no Frieren");
+  assert.equal(toStagingCandidates(parsed.items, parsed.platform).length, 1);
+});
+
+test("regression: /api/import/mal and /api/import/anilist handle upstream 429 and MAL HTTP 200 error payloads", async (t) => {
+  const origFetch = globalThis.fetch;
+  const { app } = await import("../server/index.js");
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith(baseUrl)) return origFetch(url, init);
+    if (u.includes("graphql.anilist.co")) {
+      return new Response(JSON.stringify({ errors: [{ message: "Too Many Requests." }] }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "30" }
+      });
+    }
+    if (u.includes("myanimelist.net") && u.includes("rate_limited_user")) {
+      return new Response(JSON.stringify({ error: "rate_limit" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "45" }
+      });
+    }
+    if (u.includes("myanimelist.net") && u.includes("private_user")) {
+      return new Response(JSON.stringify({ errors: [{ message: "This list is private" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  t.after(async () => {
+    globalThis.fetch = origFetch;
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const al429 = await fetch(`${baseUrl}/api/import/anilist`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "testuser", mediaType: "ANIME" })
+  });
+  assert.equal(al429.status, 429);
+  assert.equal(al429.headers.get("retry-after"), "30");
+
+  const mal429 = await fetch(`${baseUrl}/api/import/mal`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "rate_limited_user" })
+  });
+  assert.equal(mal429.status, 429);
+  assert.equal(mal429.headers.get("retry-after"), "45");
+
+  const malPrivate200 = await fetch(`${baseUrl}/api/import/mal`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "private_user" })
+  });
+  assert.equal(malPrivate200.status, 403);
+});
+

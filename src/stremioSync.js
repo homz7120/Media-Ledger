@@ -346,7 +346,7 @@ export function buildMediaStremioDiff(stremioItems, library, ignored = loadStrem
             ...(st.tmdb_id || match.tmdb_id ? { tmdb_id: match.tmdb_id || st.tmdb_id } : {}),
             ...(st.anilist_id || match.anilist_id ? { anilist_id: match.anilist_id || st.anilist_id } : {}),
             ...(st.mal_id || match.mal_id ? { mal_id: match.mal_id || st.mal_id } : {}),
-            userCorrectedType: Boolean(match.userCorrectedType),
+            userCorrectedType: false,
             originalLanguage: st.originalLanguage || "",
             autoGuessed: false,
             guessReason: "",
@@ -445,7 +445,13 @@ export function buildMediaStremioDiff(stremioItems, library, ignored = loadStrem
 export function applyBatchTriageAction(items = [], selectedIds = new Set(), patch = {}) {
   const sel = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
   return items.map((item) => {
-    const key = String(item.stremioId || item.libraryId || "");
+    const key = String(
+      item._key ||
+      (item._kind === "update" ? item.libraryId : item.stremioId) ||
+      item.stremioId ||
+      item.libraryId ||
+      ""
+    );
     if (!sel.has(key)) return item;
     const next = { ...item };
     if (patch.category && ["anime", "tv", "movie"].includes(patch.category)) {
@@ -493,7 +499,16 @@ export function commitStremioImportBatch(library = [], updates = [], newItems = 
   const recordPrevOnce = (entry) => {
     const idStr = String(entry.id || "");
     if (!idStr || addedIdSet.has(idStr) || updatedPrevMap.has(idStr)) return;
-    updatedPrevMap.set(idStr, { id: entry.id, prevEntry: { ...entry } });
+    updatedPrevMap.set(idStr, {
+      id: entry.id,
+      prevEntry: {
+        ...entry,
+        ...(Array.isArray(entry.genres) ? { genres: [...entry.genres] } : {}),
+        ...(Array.isArray(entry.completedSeasonNumbers)
+          ? { completedSeasonNumbers: [...entry.completedSeasonNumbers] }
+          : {})
+      }
+    });
   };
 
   for (const u of activeUpdates) {

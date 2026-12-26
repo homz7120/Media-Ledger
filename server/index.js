@@ -1904,7 +1904,7 @@ app.put("/api/ledger", async (req, res, next) => {
 // ---- Direct Platform Account Import (AniList public username, zero password, season-aware) ----
 app.post("/api/import/anilist", searchLimiter, async (req, res) => {
   try {
-    if (req.body?.password) {
+    if (req.body?.password !== undefined && req.body?.password !== "") {
       return res.status(400).json({ error: "Passwords are never accepted; enter your public AniList username only." });
     }
     const username = cleanInput(req.body?.username, 80);
@@ -1961,12 +1961,23 @@ app.post("/api/import/anilist", searchLimiter, async (req, res) => {
     const apiRes = await fetch("https://graphql.anilist.co", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: gql, variables: { userName: username, type: reqType } })
+      body: JSON.stringify({ query: gql, variables: { userName: username, type: reqType } }),
+      signal: AbortSignal.timeout(12000)
     });
     const payload = await apiRes.json().catch(() => null);
     if (!apiRes.ok || payload?.errors?.length) {
       const msg = payload?.errors?.[0]?.message || `AniList HTTP ${apiRes.status}`;
-      return res.status(404).json({ error: `تعذر جلب قائمة AniList: ${msg}` });
+      if (apiRes.status === 429) {
+        const retryAfter = apiRes.headers.get("retry-after");
+        if (retryAfter) res.setHeader("Retry-After", retryAfter);
+        return res.status(429).json({ error: `تم تجاوز حد طلبات AniList مؤقتاً. حاول بعد قليل (${msg}).` });
+      }
+      const isNotFound =
+        apiRes.status === 404 ||
+        (Array.isArray(payload?.errors) && payload.errors.some((e) => e?.status === 404 || /not found/i.test(String(e?.message || ""))));
+      return res.status(isNotFound ? 404 : apiRes.status >= 400 && apiRes.status < 500 ? apiRes.status : 502).json({
+        error: `تعذر جلب قائمة AniList: ${msg}`
+      });
     }
     const lists = payload?.data?.MediaListCollection?.lists || [];
     const statusMap = {
@@ -2041,7 +2052,8 @@ app.post("/api/import/anilist", searchLimiter, async (req, res) => {
     const { safeItems, blockedCount } = await filterSafeImportItems(items);
     res.json({ username, mediaType: reqType, count: safeItems.length, blockedCount, items: safeItems });
   } catch (err) {
-    res.status(502).json({ error: err?.message || "تعذر الاتصال بـ AniList." });
+    const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    res.status(isTimeout ? 504 : 502).json({ error: isTimeout ? "انتهت مهلة الاتصال بـ AniList." : (err?.message || "تعذر الاتصال بـ AniList.") });
   }
 });
 
@@ -2072,15 +2084,39 @@ app.post("/api/import/mal", searchLimiter, async (req, res) => {
     });
     const payload = await apiRes.json().catch(() => null);
     if (!apiRes.ok || !payload) {
-      return res.status(apiRes.status === 404 ? 404 : 502).json({
+      if (apiRes.status === 429) {
+        const retryAfter = apiRes.headers.get("retry-after");
+        if (retryAfter) res.setHeader("Retry-After", retryAfter);
+        return res.status(429).json({
+          error: "تم تجاوز حد طلبات MyAnimeList مؤقتاً. حاول مرة أخرى بعد قليل."
+        });
+      }
+      const mappedStatus = apiRes.status === 404 ? 404 : apiRes.status === 403 ? 403 : 502;
+      return res.status(mappedStatus).json({
         error: `تعذر جلب قائمة MyAnimeList (${apiRes.status}). تأكد أن القائمة عامة (Public).`
+      });
+    }
+    if (
+      (Array.isArray(payload?.errors) && payload.errors.length > 0) ||
+      typeof payload?.error === "string"
+    ) {
+      const msg = payload?.errors?.[0]?.message || payload?.message || payload?.error || "Private or invalid list";
+      const isPrivate = /private|forbidden|restricted/i.test(String(msg));
+      return res.status(isPrivate ? 403 : 400).json({
+        error: `تعذر جلب قائمة MyAnimeList: ${msg}`
+      });
+    }
+    if (!Array.isArray(payload) && !Array.isArray(payload?.data)) {
+      return res.status(502).json({
+        error: "استجابة غير متوقعة من MyAnimeList."
       });
     }
     const normalized = normalizeMalPublicListEntries(payload).filter((item) => !isLocallyBlockedAdult(item));
     const { safeItems, blockedCount } = await filterSafeImportItems(normalized);
     res.json({ username, count: safeItems.length, blockedCount, items: safeItems });
   } catch (err) {
-    res.status(502).json({ error: err?.message || "تعذر الاتصال بـ MyAnimeList." });
+    const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    res.status(isTimeout ? 504 : 502).json({ error: isTimeout ? "انتهت مهلة الاتصال بـ MyAnimeList." : (err?.message || "تعذر الاتصال بـ MyAnimeList.") });
   }
 });
 

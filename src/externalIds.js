@@ -162,6 +162,19 @@ function areTypesCompatibleForCrossDedup(typeA = "", typeB = "") {
   return false;
 }
 
+function hasConflictingExternalIds(entry, candidate) {
+  const aIds = extractExternalIds(entry);
+  const bIds = extractExternalIds(candidate);
+  const aAl = extractAnilistId(entry);
+  const bAl = extractAnilistId(candidate);
+  if (aIds.imdb_id && bIds.imdb_id && aIds.imdb_id !== bIds.imdb_id) return true;
+  if (aIds.tmdb_id && bIds.tmdb_id && aIds.tmdb_id !== bIds.tmdb_id) return true;
+  if (aAl && bAl && aAl !== bAl) return true;
+  if (aIds.mal_id && bIds.mal_id && aIds.mal_id !== bIds.mal_id) return true;
+  if (aIds.comicvine_id && bIds.comicvine_id && aIds.comicvine_id !== bIds.comicvine_id) return true;
+  return false;
+}
+
 /**
  * Two-step cross-source duplicate detection:
  * 1. Exact ID match (imdb_id, tmdb_id, anilist_id, mal_id, comicvine_id, id)
@@ -190,6 +203,7 @@ export function findCrossSourceDuplicate(collection = [], candidate, { allowMiss
     for (let i = 0; i < collection.length; i++) {
       const entry = collection[i];
       if (!entry || !areTypesCompatibleForCrossDedup(entry.mediaType || entry.category, candType)) continue;
+      if (hasConflictingExternalIds(entry, candidate)) continue;
       const entryYear = extractReleaseYear(entry);
       if (entryYear !== candYear) continue;
       const entryTitles = [entry.title, entry.name, entry.originalTitle]
@@ -206,6 +220,7 @@ export function findCrossSourceDuplicate(collection = [], candidate, { allowMiss
     for (let i = 0; i < collection.length; i++) {
       const entry = collection[i];
       if (!entry || !areTypesCompatibleForCrossDedup(entry.mediaType || entry.category, candType)) continue;
+      if (hasConflictingExternalIds(entry, candidate)) continue;
       const entryYear = extractReleaseYear(entry);
       if (candYear && entryYear && candYear !== entryYear) continue;
       const entryTitles = [entry.title, entry.name, entry.originalTitle]
@@ -389,11 +404,11 @@ export function mergeCrossSourceEntry(existing, incoming, { now = new Date().toI
 
   let resolvedType;
   let userCorrectedType = false;
-  if (existing.userCorrectedType) {
-    resolvedType = existing.mediaType || existing.category || "tv";
-    userCorrectedType = true;
-  } else if (incoming.userCorrectedType) {
+  if (incoming.userCorrectedType) {
     resolvedType = incoming.category || incoming.mediaType || existing.mediaType || "tv";
+    userCorrectedType = true;
+  } else if (existing.userCorrectedType) {
+    resolvedType = existing.mediaType || existing.category || "tv";
     userCorrectedType = true;
   } else {
     resolvedType = existing.mediaType || existing.category || incoming.category || incoming.mediaType || "tv";
@@ -442,9 +457,17 @@ export function mergeCrossSourceEntry(existing, incoming, { now = new Date().toI
   const statusA = String(existing.watchStatus || "").toLowerCase();
   const statusB = String(incoming.watchStatus || incoming.proposedStatus || "").toLowerCase();
   let mergedStatus = "planned";
-  if (statusA === "completed" || statusB === "completed") mergedStatus = "completed";
-  else if (statusA === "watching" || statusB === "watching" || currentEpisode > 0) mergedStatus = "watching";
-  else if (statusA || statusB) mergedStatus = statusA || statusB;
+  if (isEpisodic && sIn > sExist && statusB === "watching") {
+    mergedStatus = "watching";
+  } else if (isEpisodic && sExist > sIn && statusA === "watching") {
+    mergedStatus = "watching";
+  } else if (statusA === "completed" || statusB === "completed") {
+    mergedStatus = "completed";
+  } else if (statusA === "watching" || statusB === "watching" || currentEpisode > 0) {
+    mergedStatus = "watching";
+  } else if (statusA || statusB) {
+    mergedStatus = statusA || statusB;
+  }
 
   const remainingSeasonsStatus =
     existing.remainingSeasonsStatus === "planned" || incoming.remainingSeasonsStatus === "planned"

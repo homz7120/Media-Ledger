@@ -513,6 +513,7 @@ export function parseCrunchyrollOrPlatformFile(filename, text) {
           id: `mal:${malId}`,
           mal_id: String(malId),
           source: "mal",
+          title,
           mediaType: "anime",
           category: "anime",
           watchStatus: st,
