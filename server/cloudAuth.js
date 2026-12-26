@@ -5,13 +5,23 @@ import path from "node:path";
 const SESSION_COOKIE_NAME = "media_ledger_session";
 const SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60; // سنة كاملة (البيانات لا تُحذف أبداً)
 
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
+let warnedEphemeralSecret = false;
+
 function getSessionSecret() {
-  const seed =
+  const configured =
     process.env.SESSION_SECRET?.trim() ||
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    "media-ledger-persistent-session-secret-v1";
-  return crypto.createHash("sha256").update(`media-session:${seed}`).digest("hex");
+    process.env.DATABASE_URL?.trim() ||
+    process.env.GEMINI_API_KEY?.trim();
+  if (!configured) {
+    if (process.env.NODE_ENV === "production" && !warnedEphemeralSecret) {
+      warnedEphemeralSecret = true;
+      console.warn("[Media Ledger Auth] SESSION_SECRET is not set; using an ephemeral secret (sessions reset on restart).");
+    }
+    return crypto.createHash("sha256").update(`media-session:${EPHEMERAL_SESSION_SECRET}`).digest("hex");
+  }
+  return crypto.createHash("sha256").update(`media-session:${configured}`).digest("hex");
 }
 
 export function getSupabaseConfig() {

@@ -32,14 +32,26 @@ import crypto from "node:crypto";
 import { getNews, selectNews, getReadingCatalog, getChapterReleases, getReaderUpdates } from "./mediaUpdates.js";
 import {
   defaultMetadataCache,
+  fetchAniListPopular,
   fetchOMDbMetadata,
   jikanFetch,
   normalizeJikanAnime,
   normalizeJikanManga,
   pickBestTitleMatch,
   resolveExternalMetadata,
+  searchAniListCatalog,
   searchComicVineVolumes
 } from "./externalMetadata.js";
+import { defaultDb } from "./db.js";
+import {
+  cleanInput,
+  createRateLimiter,
+  createSecurityHeadersMiddleware,
+  isAdminConfigured,
+  isAdminUser,
+  isSafeExternalHttpsUrl,
+  sanitizeRequestMiddleware
+} from "./security.js";
 import { readAutoCatalog, runMediaSync, writeAutoCatalog } from "./syncEngine.js";
 import {
   dedupeByExternalIds,
@@ -112,8 +124,37 @@ async function callGeminiSmart({ apiKey, systemInstruction, userPrompt }) {
   return null;
 }
 
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
-app.use(express.json({ limit: "2mb" }));
+app.use(createSecurityHeadersMiddleware());
+app.use(express.json({ limit: "1mb" }));
+app.use(sanitizeRequestMiddleware);
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: "Too many authentication attempts. Please try again later."
+});
+const metadataLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 35,
+  message: "Too many metadata requests. Please wait a moment and retry."
+});
+const searchLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 25,
+  message: "Too many search requests. Please wait a moment and retry."
+});
+const discoverLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 45,
+  message: "Too many discover requests. Please wait a moment and retry."
+});
+const mutationLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 8,
+  message: "Too many sync or catalog write requests. Please slow down."
+});
 
 const stripHtml = (value = "") =>
   String(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -255,13 +296,15 @@ async function tvmazePopular() {
 }
 
 async function jikanTop() {
-  const result = await jikanFetch("/top/anime?filter=airing&limit=18");
-  return (result.data || []).map(normaliseJikan);
+  return jikanFetch("/top/anime?filter=airing&limit=18")
+    .then((result) => (result.data || []).map(normaliseJikan))
+    .catch(() => fetchAniListPopular({ mediaType: "anime", limit: 18 }));
 }
 
 async function jikanTopManga() {
-  const result = await jikanFetch("/top/manga?limit=16&sfw=true");
-  return (result.data || []).map(normalizeJikanManga).filter(Boolean);
+  return jikanFetch("/top/manga?limit=16&sfw=true")
+    .then((result) => (result.data || []).map(normalizeJikanManga).filter(Boolean))
+    .catch(() => fetchAniListPopular({ mediaType: "manga", limit: 16 }));
 }
 
 async function searchAniList(query) {
@@ -618,30 +661,44 @@ app.get("/api/reading/releases", async (req, res) => {
 });
 
 app.get("/api/health", (_req, res) => {
+  const dbHealth = defaultDb.getHealth();
+  const hasTmdbNow = Boolean(process.env.TMDB_API_KEY?.trim() || process.env.TMDB_ACCESS_TOKEN?.trim());
+  const hasOmdbNow = Boolean(process.env.OMDB_API_KEY?.trim());
+  const hasComicVineNow = Boolean(process.env.COMICVINE_API_KEY?.trim());
+  const hasGeminiNow = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasSupabaseNow = Boolean(getSupabaseConfig());
+
   res.json({
     ok: true,
-    tmdbConfigured: hasTMDB,
-    omdbConfigured: Boolean(OMDB_API_KEY),
-    comicVineConfigured: Boolean(COMICVINE_API_KEY),
-    geminiConfigured: Boolean(GEMINI_API_KEY),
+    databaseMode: dbHealth.mode,
+    database: dbHealth,
+    adminAuthConfigured: isAdminConfigured(),
+    tmdbConfigured: hasTmdbNow,
+    omdbConfigured: hasOmdbNow,
+    comicVineConfigured: hasComicVineNow,
+    geminiConfigured: hasGeminiNow,
+    supabaseConfigured: hasSupabaseNow,
     providers: {
-      tvmaze: true,
       jikan: true,
       anilist: true,
+      tvmaze: true,
+      mangadex: true,
+      openlibrary: true,
       imdb: true,
       kitsu: true,
-      mangadex: true,
       comics: true,
-      tmdb: hasTMDB,
-      omdb: Boolean(OMDB_API_KEY),
-      comicvine: Boolean(COMICVINE_API_KEY)
+      tmdb: hasTmdbNow,
+      omdb: hasOmdbNow,
+      comicvine: hasComicVineNow,
+      gemini: hasGeminiNow
     },
-    appVersion: "3.0.0"
+    appVersion: "3.1.0"
   });
 });
 
-app.get("/api/discover", async (req, res) => {
-  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(req.query.type) ? req.query.type : "all";
+app.get("/api/discover", discoverLimiter, async (req, res) => {
+  const rawType = cleanInput(req.query.type, 20);
+  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(rawType) ? rawType : "all";
   const tasks = [];
 
   if (type === "all" || type === "movie") {
@@ -700,9 +757,10 @@ app.get("/api/discover", async (req, res) => {
   });
 });
 
-app.get("/api/search", async (req, res) => {
-  const query = String(req.query.q || "").trim().slice(0, 120);
-  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(req.query.type) ? req.query.type : "all";
+app.get("/api/search", searchLimiter, async (req, res) => {
+  const query = cleanInput(req.query.q, 120);
+  const rawType = cleanInput(req.query.type, 20);
+  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(rawType) ? rawType : "all";
   if (!query) return res.json({ items: [], tmdbConfigured: hasTMDB, providers: [] });
 
   const localMatches = searchMediaItems(EXTENDED_CATALOG, query, type);
@@ -747,10 +805,11 @@ app.get("/api/search", async (req, res) => {
   });
 });
 
-// ---- Unified Live Search & One-Click Add across Jikan, TMDB, and Comic Vine ----
-app.get("/api/catalog/search", async (req, res) => {
-  const query = String(req.query.q || "").trim().slice(0, 120);
-  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(req.query.type) ? req.query.type : "all";
+// ---- Unified Live Search & One-Click Add across Jikan (with AniList fallback), TMDB, and Comic Vine ----
+app.get("/api/catalog/search", searchLimiter, async (req, res) => {
+  const query = cleanInput(req.query.q, 120);
+  const rawType = cleanInput(req.query.type, 20);
+  const type = ["all", "movie", "tv", "anime", "manga", "comic"].includes(rawType) ? rawType : "all";
   if (!query) {
     return res.json({
       items: [],
@@ -766,9 +825,9 @@ app.get("/api/catalog/search", async (req, res) => {
     tasks.push(
       safeProvider(
         "jikan-anime",
-        jikanFetch(`/anime?q=${encodeURIComponent(query)}&limit=10&sfw=true`).then((result) =>
-          (result?.data || []).map(normalizeJikanAnime).filter(Boolean)
-        )
+        jikanFetch(`/anime?q=${encodeURIComponent(query)}&limit=10&sfw=true`)
+          .then((result) => (result?.data || []).map(normalizeJikanAnime).filter(Boolean))
+          .catch(() => searchAniListCatalog(query, { mediaType: "anime", limit: 10 }))
       )
     );
   }
@@ -776,9 +835,9 @@ app.get("/api/catalog/search", async (req, res) => {
     tasks.push(
       safeProvider(
         "jikan-manga",
-        jikanFetch(`/manga?q=${encodeURIComponent(query)}&limit=10&sfw=true`).then((result) =>
-          (result?.data || []).map(normalizeJikanManga).filter(Boolean)
-        )
+        jikanFetch(`/manga?q=${encodeURIComponent(query)}&limit=10&sfw=true`)
+          .then((result) => (result?.data || []).map(normalizeJikanManga).filter(Boolean))
+          .catch(() => searchAniListCatalog(query, { mediaType: "manga", limit: 10 }))
       )
     );
   }
@@ -839,21 +898,34 @@ app.get("/api/catalog/search", async (req, res) => {
   });
 });
 
-app.post("/api/catalog/add", async (req, res) => {
+app.post("/api/catalog/add", mutationLimiter, async (req, res) => {
   const user = getSessionUser(req);
   if (!user?.sub) {
     return res.status(401).json({ error: "يجب تسجيل الدخول لإضافة الأعمال." });
   }
+  if (!isAdminUser(user)) {
+    return res.status(403).json({
+      error: "Forbidden: admin authorization (ALLOWED_EMAILS) required to modify the global catalog."
+    });
+  }
   const rawItem = req.body?.item;
   const allowedTypes = ["movie", "tv", "anime", "manga", "comic"];
-  if (!rawItem || typeof rawItem !== "object" || !String(rawItem.title || "").trim()) {
+  const title = cleanInput(rawItem?.title, 180);
+  if (!rawItem || typeof rawItem !== "object" || !title) {
     return res.status(400).json({ error: "Valid item with title is required." });
   }
   const mediaType = allowedTypes.includes(rawItem.mediaType) ? rawItem.mediaType : "tv";
   const baseItem = withExternalIds({
     ...rawItem,
+    title,
+    originalTitle: cleanInput(rawItem.originalTitle, 180),
+    overview: cleanInput(rawItem.overview, 2000),
+    year: cleanInput(rawItem.year, 12),
+    url: isSafeExternalHttpsUrl(rawItem.url || ""),
+    poster: isSafeExternalHttpsUrl(rawItem.poster || ""),
+    backdrop: isSafeExternalHttpsUrl(rawItem.backdrop || ""),
     mediaType,
-    id: String(rawItem.id || `${mediaType}:${crypto.randomUUID()}`).trim()
+    id: cleanInput(rawItem.id, 120) || `${mediaType}:${crypto.randomUUID()}`
   });
 
   if (isLocallyBlockedAdult(baseItem)) {
@@ -897,9 +969,10 @@ app.post("/api/catalog/add", async (req, res) => {
 });
 
 function hasValidSyncSecret(req) {
-  if (!SYNC_CRON_SECRET) return false;
+  const secret = process.env.SYNC_CRON_SECRET?.trim() || SYNC_CRON_SECRET;
+  if (!secret) return false;
   const auth = String(req.headers.authorization || "");
-  const expected = `Bearer ${SYNC_CRON_SECRET}`;
+  const expected = `Bearer ${secret}`;
   const a = Buffer.from(auth);
   const b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -924,11 +997,18 @@ app.get("/api/sync/status", async (_req, res) => {
   }
 });
 
-app.post("/api/sync", async (req, res) => {
+app.post("/api/sync", mutationLimiter, async (req, res) => {
   const user = getSessionUser(req);
   const cronAuthorized = hasValidSyncSecret(req);
-  if (!user?.sub && !cronAuthorized) {
-    return res.status(401).json({ error: "يجب تسجيل الدخول أو تمرير رمز المزامنة الصحيح." });
+  if (!cronAuthorized) {
+    if (!user?.sub) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول أو تمرير رمز المزامنة الصحيح." });
+    }
+    if (!isAdminUser(user)) {
+      return res.status(403).json({
+        error: "Forbidden: admin authorization (ALLOWED_EMAILS) required to trigger sync."
+      });
+    }
   }
   try {
     const userLibrary = user && Array.isArray(req.body?.library) ? req.body.library.slice(0, 500) : null;
@@ -1304,24 +1384,25 @@ app.get("/api/episodes/tmdb/:id", async (req, res) => {
   }
 });
 
-app.get("/api/metadata", async (req, res) => {
+app.get("/api/metadata", metadataLimiter, async (req, res) => {
   const allowedTypes = ["movie", "tv", "anime", "manga", "comic"];
-  const mediaType = allowedTypes.includes(req.query.mediaType) ? req.query.mediaType : "tv";
-  const lang = req.query.lang === "ar" ? "ar" : "en";
+  const rawType = cleanInput(req.query.mediaType, 20);
+  const mediaType = allowedTypes.includes(rawType) ? rawType : "tv";
+  const lang = cleanInput(req.query.lang, 10) === "ar" ? "ar" : "en";
   try {
     const result = await resolveExternalMetadata(
       {
-        id: String(req.query.id || "").trim().slice(0, 120),
+        id: cleanInput(req.query.id, 120),
         mediaType,
-        title: String(req.query.title || "").trim().slice(0, 180),
-        originalTitle: String(req.query.originalTitle || "").trim().slice(0, 180),
-        year: String(req.query.year || "").trim().slice(0, 12),
-        provider: String(req.query.provider || "").trim().slice(0, 40),
-        sourceId: String(req.query.sourceId || "").trim().slice(0, 80),
-        mal_id: String(req.query.mal_id || "").trim().slice(0, 30),
-        tmdb_id: String(req.query.tmdb_id || "").trim().slice(0, 30),
-        imdb_id: String(req.query.imdb_id || "").trim().slice(0, 30),
-        comicvine_id: String(req.query.comicvine_id || "").trim().slice(0, 30),
+        title: cleanInput(req.query.title, 180),
+        originalTitle: cleanInput(req.query.originalTitle, 180),
+        year: cleanInput(req.query.year, 12),
+        provider: cleanInput(req.query.provider, 40),
+        sourceId: cleanInput(req.query.sourceId, 80),
+        mal_id: cleanInput(req.query.mal_id, 30),
+        tmdb_id: cleanInput(req.query.tmdb_id, 30),
+        imdb_id: cleanInput(req.query.imdb_id, 30),
+        comicvine_id: cleanInput(req.query.comicvine_id, 30),
         lang
       },
       {
@@ -1338,17 +1419,22 @@ app.get("/api/metadata", async (req, res) => {
   }
 });
 
-app.post("/api/metadata/summary", async (req, res) => {
-  const title = String(req.body?.title || "").trim().slice(0, 180);
+app.post("/api/metadata/summary", metadataLimiter, async (req, res) => {
+  const title = cleanInput(req.body?.title, 180);
   if (!title) return res.status(400).json({ error: "Title is required." });
   const allowedTypes = ["movie", "tv", "anime", "manga", "comic"];
-  const mediaType = allowedTypes.includes(req.body?.mediaType) ? req.body.mediaType : "tv";
-  const year = String(req.body?.year || "").trim().slice(0, 12);
-  const mode = req.body?.mode === "plot" ? "plot" : "intro";
-  const lang = req.body?.lang === "ar" ? "ar" : "en";
-  const genres = Array.isArray(req.body?.genres) ? req.body.genres.slice(0, 5) : [];
-  const network = String(req.body?.network || "").trim().slice(0, 120);
-  const authors = Array.isArray(req.body?.authors) ? req.body.authors.slice(0, 5) : [];
+  const rawType = cleanInput(req.body?.mediaType, 20);
+  const mediaType = allowedTypes.includes(rawType) ? rawType : "tv";
+  const year = cleanInput(req.body?.year, 12);
+  const mode = cleanInput(req.body?.mode, 12) === "plot" ? "plot" : "intro";
+  const lang = cleanInput(req.body?.lang, 10) === "ar" ? "ar" : "en";
+  const genres = Array.isArray(req.body?.genres)
+    ? req.body.genres.slice(0, 5).map((g) => cleanInput(g, 60)).filter(Boolean)
+    : [];
+  const network = cleanInput(req.body?.network, 120);
+  const authors = Array.isArray(req.body?.authors)
+    ? req.body.authors.slice(0, 5).map((a) => cleanInput(a, 100)).filter(Boolean)
+    : [];
   const episodes = Number(req.body?.episodes || 0) || 0;
 
   const cacheKey = `summary:${title.toLowerCase()}:${mediaType}:${year}:${mode}:${lang}`;
@@ -1388,8 +1474,9 @@ app.post("/api/metadata/summary", async (req, res) => {
   }
 });
 
-app.get("/api/details/:provider/:id", async (req, res) => {
-  const { provider, id } = req.params;
+app.get("/api/details/:provider/:id", metadataLimiter, async (req, res) => {
+  const provider = cleanInput(req.params.provider, 30);
+  const id = cleanInput(req.params.id, 30);
   if (!/^\d+$/.test(id)) return res.status(400).json({ error: "Invalid title ID." });
   if (!["tvmaze", "jikan", "jikan-manga", "tmdb", "comicvine"].includes(provider)) {
     return res.status(400).json({ error: "Unknown metadata provider." });
@@ -1403,10 +1490,10 @@ app.get("/api/details/:provider/:id", async (req, res) => {
           ? "comic"
           : provider === "tvmaze"
             ? "tv"
-            : req.query.mediaType === "movie"
+            : cleanInput(req.query.mediaType, 20) === "movie"
               ? "movie"
               : "tv";
-  const lang = req.query.lang === "ar" ? "ar" : "en";
+  const lang = cleanInput(req.query.lang, 10) === "ar" ? "ar" : "en";
   try {
     const { item } = await resolveExternalMetadata(
       {
@@ -1754,17 +1841,18 @@ app.get("/api/auth/config", (_req, res) => {
 });
 
 app.get("/api/auth/me", (req, res) => {
-  res.json({ user: getSessionUser(req) });
+  const user = getSessionUser(req);
+  res.json({ user: user ? { ...user, isAdmin: isAdminUser(user) } : null });
 });
 
-app.post("/api/auth/email", async (req, res) => {
+app.post("/api/auth/email", authLimiter, async (req, res) => {
   try {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const email = cleanInput(req.body?.email, 180);
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     const { user, created } = await loginOrRegisterCloudAccount(email, password);
     const token = createSessionToken(user);
     setSessionCookie(res, token);
-    res.json({ user, created });
+    res.json({ user: { ...user, isAdmin: isAdminUser(user) }, created });
   } catch (err) {
     res.status(err.status || 401).json({ error: err?.message || "تعذر تسجيل الدخول." });
   }
@@ -1917,9 +2005,9 @@ app.post("/api/import/filter", async (req, res) => {
 });
 
 // ---- Stremio Sync (Movies + TV Series + Anime, strictly filtered against adult/Hentai) ----
-app.post("/api/stremio/login", async (req, res) => {
+app.post("/api/stremio/login", authLimiter, async (req, res) => {
   try {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const email = cleanInput(req.body?.email, 180);
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!email || !password) {
       return res.status(400).json({ error: "يرجى إدخال البريد الإلكتروني وكلمة المرور." });
@@ -1950,6 +2038,9 @@ app.post("/api/stremio/library", async (req, res) => {
   }
 });
 
+const isMainModule =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
 if (process.env.NODE_ENV === "production") {
   const distDir = path.join(rootDir, "dist");
   app.use(express.static(distDir, { maxAge: "1h", index: false }));
@@ -1957,7 +2048,7 @@ if (process.env.NODE_ENV === "production") {
     if (req.path.startsWith("/api/")) return next();
     res.sendFile(path.join(distDir, "index.html"));
   });
-} else {
+} else if (isMainModule) {
   const { createServer: createViteServer } = await import("vite");
   const vite = await createViteServer({
     server: { middlewareMode: true, hmr: false },
@@ -1982,24 +2073,28 @@ app.use((err, _req, res, _next) => {
   res.status(err.status || 500).json({ error: err.code === "CLOUD_UNAVAILABLE" ? err.message : "Something went wrong while contacting a metadata provider." });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Media Ledger API listening on http://localhost:${PORT}`);
-  if (!hasTMDB) console.log("TMDB is not configured. TVmaze + Jikan remain available; add a TMDB credential to enable movie discovery.");
-  if (SYNC_INTERVAL_HOURS > 0) {
-    const intervalMs = Math.max(1, SYNC_INTERVAL_HOURS) * 60 * 60 * 1000;
-    const syncTimer = setInterval(() => {
-      runMediaSync({
-        includeNewReleases: true,
-        maxRefreshItems: SYNC_BATCH_SIZE,
-        tmdbRequest: hasTMDB ? tmdb : null,
-        hasTMDB,
-        omdbApiKey: OMDB_API_KEY,
-        comicVineApiKey: COMICVINE_API_KEY
-      }).catch((err) => {
-        console.error("[Media Ledger Auto-Sync]", err?.message || err);
-      });
-    }, intervalMs);
-    syncTimer.unref?.();
-    console.log(`Periodic metadata sync scheduled every ${SYNC_INTERVAL_HOURS}h (batch=${SYNC_BATCH_SIZE}).`);
-  }
-});
+if (isMainModule) {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Media Ledger API listening on http://localhost:${PORT}`);
+    if (!hasTMDB) console.log("TMDB is not configured. TVmaze + Jikan remain available; add a TMDB credential to enable movie discovery.");
+    if (SYNC_INTERVAL_HOURS > 0) {
+      const intervalMs = Math.max(1, SYNC_INTERVAL_HOURS) * 60 * 60 * 1000;
+      const syncTimer = setInterval(() => {
+        runMediaSync({
+          includeNewReleases: true,
+          maxRefreshItems: SYNC_BATCH_SIZE,
+          tmdbRequest: hasTMDB ? tmdb : null,
+          hasTMDB,
+          omdbApiKey: OMDB_API_KEY,
+          comicVineApiKey: COMICVINE_API_KEY
+        }).catch((err) => {
+          console.error("[Media Ledger Auto-Sync]", err?.message || err);
+        });
+      }, intervalMs);
+      syncTimer.unref?.();
+      console.log(`Periodic metadata sync scheduled every ${SYNC_INTERVAL_HOURS}h (batch=${SYNC_BATCH_SIZE}).`);
+    }
+  });
+}
+
+export { app };

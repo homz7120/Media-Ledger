@@ -28,6 +28,7 @@ export default function SettingsModal({
   syncing = false,
   syncStatus = null,
   onSyncNow,
+  isAdmin = false,
   onStartTour,
   exportLibrary,
   importLibrary,
@@ -200,11 +201,12 @@ export default function SettingsModal({
           <div className="settings-group" style={{ margin: 0 }}>
             <h3><Activity size={16} /> {isAr ? "المنصات ومصادر البيانات المربوطة" : "Connected Metadata & Reader Providers"}</h3>
             {[
-              { code: "JK", name: "Jikan (MyAnimeList)", desc: isAr ? "أنمي ومانجا: تقييم MAL، نبذة رسمية، وإعلانات" : "Anime & Manga: MAL score, synopsis & trailers", active: true, badge: isAr ? "مجاني · نشط" : "Free · Active" },
+              { code: "DB", name: isAr ? "قاعدة البيانات والذاكرة المؤقتة" : "Database & Cache Layer", desc: isAr ? "تخزين التقييمات والإعلانات والكتالوج المزامن (مع stale-while-revalidate)" : "Persistent cache & synced catalog (with stale-while-revalidate)", active: health.databaseMode === "postgres", badge: health.databaseMode === "postgres" ? (isAr ? "Database: PostgreSQL" : "Database: PostgreSQL") : (isAr ? "Database: Local Fallback" : "Database: Local Fallback") },
+              { code: "JK", name: "Jikan (MyAnimeList)", desc: isAr ? "أنمي ومانجا: تقييم MAL، نبذة، وإعلانات (بديل تلقائي: AniList GraphQL)" : "Anime & Manga: MAL score, synopsis & trailers (auto fallback: AniList GraphQL)", active: true, badge: isAr ? "مجاني · نشط" : "Free · Active" },
               { code: "TM", name: "TMDB", desc: isAr ? "أفلام ومسلسلات: نبذة، تقييم وإعلانات يوتيوب" : "Movies & TV: overview, score & YouTube trailers", active: Boolean(health.tmdbConfigured), badge: health.tmdbConfigured ? (isAr ? "متصل" : "Connected") : "TMDB_API_KEY" },
               { code: "OM", name: "OMDb (IMDb)", desc: isAr ? "تقييم IMDb الدقيق وملخص القصة الكامل (اختياري)" : "Exact IMDb rating & full plot (optional)", active: Boolean(health.omdbConfigured), badge: health.omdbConfigured ? (isAr ? "متصل" : "Connected") : "OMDB_API_KEY" },
               { code: "CV", name: "Comic Vine", desc: isAr ? "مقدمات وأوصاف الكوميكس الرسمية (اختياري)" : "Official comics intros & descriptions (optional)", active: Boolean(health.comicVineConfigured), badge: health.comicVineConfigured ? (isAr ? "متصل" : "Connected") : "COMICVINE_API_KEY" },
-              { code: "AL", name: "AniList", desc: isAr ? "أنمي ومانجا وبث الحلقات القادمة" : "Anime, Manga & Live Airing", active: true, badge: isAr ? "نشط" : "Active" },
+              { code: "AL", name: "AniList GraphQL", desc: isAr ? "أنمي ومانجا، بث الحلقات، وبديل تلقائي عند تعطل Jikan" : "Anime, Manga, live airing & automatic fallback for Jikan", active: true, badge: isAr ? "نشط · بديل تلقائي" : "Active · Fallback" },
               { code: "MD", name: "MangaDex / WeebCentral / Comix / عاشق المانجا", desc: isAr ? "بحث وروابط قراءة المانجا والمانهوا" : "Manga & Manhwa search + reader links", active: true, badge: isAr ? "نشط" : "Active" },
               { code: "BC", name: "Open Library & BatCave", desc: isAr ? "فهرس الكوميكس وروابط القراءة" : "Comics fallback catalog & reader links", active: true, badge: isAr ? "نشط" : "Active" },
               { code: "IM", name: "IMDb & TVmaze", desc: isAr ? "أفلام ومسلسلات وجداول العرض" : "Movies, TV & Schedules", active: true, badge: isAr ? "نشط" : "Active" }
@@ -235,7 +237,8 @@ export default function SettingsModal({
                     <button
                       type="button"
                       className="button button-primary button-sm"
-                      disabled={syncing}
+                      disabled={syncing || !isAdmin}
+                      title={!isAdmin ? (isAr ? "متاح للمشرفين فقط (ALLOWED_EMAILS)" : "Admin only (ALLOWED_EMAILS)") : undefined}
                       onClick={onSyncNow}
                     >
                       <RefreshCw size={13} className={syncing ? "spin" : ""} />
@@ -244,6 +247,13 @@ export default function SettingsModal({
                   )}
                 </div>
               </div>
+              {!isAdmin && (
+                <p className="sync-status-meta" style={{ margin: 0, opacity: 0.85 }}>
+                  {isAr
+                    ? "مزامنة الكتالوج العام متاحة للمشرفين فقط (ALLOWED_EMAILS). يمكنك البحث وإضافة الأعمال لمكتبتك الشخصية بشكل طبيعي."
+                    : "Global catalog sync is restricted to admins (ALLOWED_EMAILS). You can still search and add titles to your personal library."}
+                </p>
+              )}
               <p className="sync-status-meta" style={{ margin: 0 }}>
                 {syncStatus?.lastSyncAt
                   ? `${isAr ? "آخر مزامنة:" : "Last synced:"} ${new Date(syncStatus.lastSyncAt).toLocaleString(isAr ? "ar" : "en")}`

@@ -1121,15 +1121,39 @@ function App() {
     });
     setItems((prev) => mergeMedia([item, ...prev]));
     try {
-      const res = await fetch("/api/catalog/add", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ item })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.item) {
-        const enriched = withExternalIds(data.item);
+      let enrichedCandidate = null;
+      if (cloudUser?.isAdmin) {
+        const res = await fetch("/api/catalog/add", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ item })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.item) enrichedCandidate = data.item;
+      } else {
+        const params = new URLSearchParams();
+        if (item.id) params.set("id", String(item.id));
+        if (item.mediaType) params.set("mediaType", String(item.mediaType));
+        if (item.title) params.set("title", String(item.title));
+        if (item.originalTitle) params.set("originalTitle", String(item.originalTitle));
+        if (item.year) params.set("year", String(item.year));
+        if (item.provider) params.set("provider", String(item.provider));
+        if (item.sourceId) params.set("sourceId", String(item.sourceId));
+        if (item.mal_id) params.set("mal_id", String(item.mal_id));
+        if (item.tmdb_id) params.set("tmdb_id", String(item.tmdb_id));
+        if (item.imdb_id) params.set("imdb_id", String(item.imdb_id));
+        if (item.comicvine_id) params.set("comicvine_id", String(item.comicvine_id));
+        params.set("lang", lang === "ar" ? "ar" : "en");
+        const res = await fetch(`/api/metadata?${params.toString()}`, {
+          credentials: "same-origin",
+          headers: { Accept: "application/json" }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.item) enrichedCandidate = data.item;
+      }
+      if (enrichedCandidate) {
+        const enriched = withExternalIds(enrichedCandidate);
         setLibrary((curr) => {
           const match = findDuplicateEntry(curr, enriched);
           if (!match) return curr;
@@ -1144,7 +1168,7 @@ function App() {
     } catch {
       // background catalog enrichment failed silently; user's library entry is already saved
     }
-  }, [addOrUpdate, setLibrary]);
+  }, [addOrUpdate, setLibrary, cloudUser?.isAdmin, lang]);
 
   const handleSyncNow = useCallback(async () => {
     if (syncing) return;
@@ -1643,18 +1667,20 @@ function App() {
               <PlusCircle size={15} />
               <span>{lang === "ar" ? "جلب عمل" : "Fetch Title"}</span>
             </button>
-            <button
-              className="button button-secondary"
-              type="button"
-              disabled={syncing}
-              onClick={handleSyncNow}
-              aria-label={lang === "ar" ? "مزامنة البيانات" : "Sync / Refresh Data"}
-              title={lang === "ar" ? "تحديث التقييمات والإعلانات وجلب الأعمال الجديدة" : "Refresh ratings, trailers & discover new releases"}
-              style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
-            >
-              <RefreshCw size={14} className={syncing ? "spin" : ""} />
-              <span>{syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة" : "Sync Data")}</span>
-            </button>
+            {cloudUser?.isAdmin && (
+              <button
+                className="button button-secondary"
+                type="button"
+                disabled={syncing}
+                onClick={handleSyncNow}
+                aria-label={lang === "ar" ? "مزامنة البيانات" : "Sync / Refresh Data"}
+                title={lang === "ar" ? "تحديث التقييمات والإعلانات وجلب الأعمال الجديدة" : "Refresh ratings, trailers & discover new releases"}
+                style={{ padding: "8px 12px", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+              >
+                <RefreshCw size={14} className={syncing ? "spin" : ""} />
+                <span>{syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة" : "Sync Data")}</span>
+              </button>
+            )}
             <button
               className="button button-secondary"
               type="button"
@@ -1866,7 +1892,9 @@ function App() {
             <div className="page-heading-block">
               <div><p className="eyebrow"><Compass size={13} /> {t(lang, "discoverEyebrow")}</p><h1>{t(lang, "discoverTitle")}<span>.</span></h1><p className="welcome-sub">{t(lang, "discoverSub")}</p></div>
               <div className="library-header-actions">
-                <button className="button button-secondary" type="button" disabled={syncing} onClick={handleSyncNow}><RefreshCw size={14} className={syncing ? "spin" : ""} /> {syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة البيانات" : "Sync Data")}</button>
+                {cloudUser?.isAdmin && (
+                  <button className="button button-secondary" type="button" disabled={syncing} onClick={handleSyncNow}><RefreshCw size={14} className={syncing ? "spin" : ""} /> {syncing ? (lang === "ar" ? "جارٍ التحديث…" : "Syncing…") : (lang === "ar" ? "مزامنة البيانات" : "Sync Data")}</button>
+                )}
                 <button className="button button-primary" type="button" onClick={() => setUnifiedSearchOpen(true)}><PlusCircle size={15} /> {lang === "ar" ? "بحث وإضافة مباشرة" : "Live API Lookup"}</button>
               </div>
             </div>
@@ -2034,6 +2062,7 @@ function App() {
           syncing={syncing}
           syncStatus={syncStatus}
           onSyncNow={handleSyncNow}
+          isAdmin={Boolean(cloudUser?.isAdmin)}
           onStartTour={() => setTourOpen(true)}
           exportLibrary={exportLibrary}
           importLibrary={importLibrary}

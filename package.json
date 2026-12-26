@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "sync": "node scripts/syncCatalog.js",
-    "check": "node --check server/index.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js",
+    "check": "node --check server/index.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js",
     "lint": "node --check server/index.js",
     "test": "node --test src/*.test.js server/*.test.js"
   },
@@ -19,6 +19,7 @@
     "express": "^4.21.2",
     "fast-xml-parser": "^5.12.1",
     "lucide-react": "^0.468.0",
+    "pg": "^8.23.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

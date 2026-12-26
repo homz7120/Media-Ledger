@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { isLocallyBlockedAdult } from "./contentFilter.js";
+import { defaultDb } from "./db.js";
 import {
   defaultComicVineLimiter,
   defaultJikanLimiter,
   defaultMetadataCache,
+  fetchAniListPopular,
   jikanFetch,
   normalizeJikanAnime,
   normalizeJikanManga,
@@ -81,7 +83,10 @@ function normaliseTVMazeLite(show) {
   });
 }
 
-export async function readAutoCatalog(filePath = DEFAULT_CATALOG_PATH()) {
+export async function readAutoCatalog(filePath) {
+  if (!filePath) {
+    return defaultDb.readCatalog();
+  }
   try {
     const raw = await fs.readFile(filePath, "utf-8");
     const parsed = JSON.parse(raw);
@@ -102,14 +107,17 @@ export async function readAutoCatalog(filePath = DEFAULT_CATALOG_PATH()) {
   }
 }
 
-export async function writeAutoCatalog(catalog, filePath = DEFAULT_CATALOG_PATH()) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
+export async function writeAutoCatalog(catalog, filePath) {
   const normalized = {
     version: 1,
     lastSyncAt: catalog?.lastSyncAt || new Date().toISOString(),
     lastSyncStats: catalog?.lastSyncStats || null,
     items: Array.isArray(catalog?.items) ? catalog.items.slice(0, MAX_CATALOG_ITEMS) : []
   };
+  if (!filePath) {
+    return defaultDb.writeCatalog(normalized);
+  }
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${crypto.randomUUID()}`;
   await fs.writeFile(tmp, JSON.stringify(normalized, null, 2), "utf-8");
   await fs.rename(tmp, filePath);
@@ -143,7 +151,7 @@ export async function discoverPopularReleases({
   const collected = [];
   const sources = [];
 
-  // 1. Anime (Jikan seasonal / popular airing)
+  // 1. Anime (Jikan seasonal / popular airing, with AniList fallback)
   try {
     let animeRes = await jikanFetch("/seasons/now?limit=12&sfw=true", { fetchImpl, cache, limiter, sleep });
     let list = Array.isArray(animeRes?.data) ? animeRes.data : [];
@@ -156,9 +164,16 @@ export async function discoverPopularReleases({
     sources.push({ id: "jikan-anime", ok: true, count: items.length });
   } catch (err) {
     sources.push({ id: "jikan-anime", ok: false, count: 0, error: err?.message });
+    try {
+      const alItems = (await fetchAniListPopular({ mediaType: "anime", limit: 12, fetchImpl, cache })).map(withExternalIds);
+      collected.push(...alItems);
+      sources.push({ id: "anilist-anime-fallback", ok: true, count: alItems.length });
+    } catch (alErr) {
+      sources.push({ id: "anilist-anime-fallback", ok: false, count: 0, error: alErr?.message });
+    }
   }
 
-  // 2. Manga (Jikan publishing popular)
+  // 2. Manga (Jikan publishing popular, with AniList fallback)
   try {
     const mangaRes = await jikanFetch("/top/manga?filter=publishing&limit=12&sfw=true", {
       fetchImpl,
@@ -174,6 +189,13 @@ export async function discoverPopularReleases({
     sources.push({ id: "jikan-manga", ok: true, count: items.length });
   } catch (err) {
     sources.push({ id: "jikan-manga", ok: false, count: 0, error: err?.message });
+    try {
+      const alItems = (await fetchAniListPopular({ mediaType: "manga", limit: 12, fetchImpl, cache })).map(withExternalIds);
+      collected.push(...alItems);
+      sources.push({ id: "anilist-manga-fallback", ok: true, count: alItems.length });
+    } catch (alErr) {
+      sources.push({ id: "anilist-manga-fallback", ok: false, count: 0, error: alErr?.message });
+    }
   }
 
   // 3. Movies & TV Series (TMDB when configured, TVmaze fallback for TV)
@@ -317,7 +339,8 @@ export async function refreshExistingEntries(
           fetchImpl,
           cache,
           limiter,
-          comicVineLimiter
+          comicVineLimiter,
+          preferFresh: true
         });
         const incoming = res?.item || {};
         if (!Object.keys(incoming).length) return;
@@ -358,7 +381,7 @@ async function executeMediaSync(options = {}) {
     maxRefreshItems = 12,
     batchSize = 2,
     batchDelayMs = 180,
-    catalogFilePath = DEFAULT_CATALOG_PATH(),
+    catalogFilePath = undefined,
     tmdbRequest = null,
     hasTMDB = false,
     omdbApiKey = "",

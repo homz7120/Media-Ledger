@@ -1,5 +1,6 @@
 import { XMLParser } from "fast-xml-parser";
 import { searchComicVineVolumes } from "./externalMetadata.js";
+import { isSafeExternalHttpsUrl } from "./security.js";
 
 export const NEWS_SOURCES = [
   { id: "deadline", name: "Deadline", url: "https://deadline.com/feed/", types: ["movie", "tv"] },
@@ -10,7 +11,7 @@ const parser = new XMLParser({ ignoreAttributes: false, processEntities: true, h
 const list = (value) => value == null ? [] : Array.isArray(value) ? value : [value];
 const plain = (value) => String(typeof value === "object" ? value?.["#text"] || "" : value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 export function safeLink(value) {
-  try { const url = new URL(String(value)); return url.protocol === "https:" ? url.href : ""; } catch { return ""; }
+  return isSafeExternalHttpsUrl(value);
 }
 export function publicationStatus(value) {
   const v = String(value || "").toLowerCase().replace(/_/g, " ");

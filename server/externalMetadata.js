@@ -4,32 +4,141 @@ import {
   normalizeYouTubeTrailer
 } from "../src/mediaDetails.js";
 import { extractExternalIds } from "../src/externalIds.js";
+import { defaultDb } from "./db.js";
 
-const DEFAULT_UA = "MediaLedger/3.0 (https://github.com/homz7120/Media-Ledger)";
+const DEFAULT_UA = "MediaLedger/3.1 (https://github.com/homz7120/Media-Ledger)";
 
-export function createMetadataCache({ maxEntries = 500, defaultTtlMs = 15 * 60 * 1000 } = {}) {
+export function createMetadataCache({
+  maxEntries = 500,
+  defaultTtlMs = 15 * 60 * 1000,
+  swrWindowMs = 60 * 60 * 1000,
+  db = null
+} = {}) {
   const store = new Map();
+  const revalidating = new Map();
+
+  function setL1(key, entry) {
+    if (store.size >= maxEntries && !store.has(key)) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey !== undefined) store.delete(oldestKey);
+    }
+    store.set(key, entry);
+  }
+
+  function startBackgroundRevalidate(key, loader, ttlMs, staleCandidate) {
+    if (revalidating.has(key)) return;
+    const bgPromise = Promise.resolve()
+      .then(loader)
+      .then(async (freshValue) => {
+        setL1(key, {
+          value: freshValue,
+          hasValue: true,
+          expires: Date.now() + ttlMs,
+          promise: Promise.resolve(freshValue)
+        });
+        if (db && typeof db.setCacheEntry === "function") {
+          await db.setCacheEntry(key, freshValue, ttlMs).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (staleCandidate) {
+          setL1(key, {
+            value: staleCandidate.payload,
+            hasValue: true,
+            expires: staleCandidate.expiresAt,
+            promise: Promise.resolve(staleCandidate.payload)
+          });
+        }
+      })
+      .finally(() => {
+        revalidating.delete(key);
+      });
+    revalidating.set(key, bgPromise);
+  }
 
   return {
-    async getOrLoad(key, loader, ttlMs = defaultTtlMs) {
+    async getOrLoad(key, loader, ttlMs = defaultTtlMs, { preferFresh = false } = {}) {
       const now = Date.now();
       const existing = store.get(key);
-      if (existing && existing.expires > now) {
-        return existing.promise;
+
+      // Fresh L1 hit (or matching in-flight load).
+      if (existing) {
+        if (existing.expires > now && !preferFresh) {
+          return existing.hasValue ? existing.value : existing.promise;
+        }
+        if (!existing.hasValue && existing.promise) {
+          return existing.promise;
+        }
       }
-      if (store.size >= maxEntries) {
-        const oldestKey = store.keys().next().value;
-        if (oldestKey !== undefined) store.delete(oldestKey);
+
+      // L2 persistent DB lookup when L1 doesn't hold a fresh value.
+      let dbEntry = null;
+      let dbExpiresMs = 0;
+      if (db && typeof db.getCacheEntry === "function" && (!existing || !existing.hasValue)) {
+        try {
+          dbEntry = await db.getCacheEntry(key);
+          if (dbEntry) {
+            dbExpiresMs = typeof dbEntry.expiresAt === "number" ? dbEntry.expiresAt : Date.parse(dbEntry.expiresAt) || 0;
+            if (dbExpiresMs > now && !preferFresh) {
+              setL1(key, {
+                value: dbEntry.payload,
+                hasValue: true,
+                expires: dbExpiresMs,
+                promise: Promise.resolve(dbEntry.payload)
+              });
+              return dbEntry.payload;
+            }
+          }
+        } catch {
+          dbEntry = null;
+        }
       }
-      const promise = Promise.resolve().then(loader);
-      store.set(key, { expires: now + ttlMs, promise });
+
+      const staleCandidate = existing?.hasValue
+        ? { payload: existing.value, expiresAt: existing.expires }
+        : dbEntry
+          ? { payload: dbEntry.payload, expiresAt: dbExpiresMs }
+          : null;
+
+      // Soft-stale window: serve stale immediately and revalidate asynchronously.
+      if (staleCandidate && !preferFresh && now - staleCandidate.expiresAt < swrWindowMs) {
+        startBackgroundRevalidate(key, loader, ttlMs, staleCandidate);
+        return staleCandidate.payload;
+      }
+
+      // Cold miss, hard-stale, or explicit preferFresh sync: fetch live and fall back to stale on error.
+      const loadPromise = Promise.resolve().then(loader);
+      setL1(key, { value: undefined, hasValue: false, expires: 0, promise: loadPromise });
+
       try {
-        const value = await promise;
+        const value = await loadPromise;
+        setL1(key, {
+          value,
+          hasValue: true,
+          expires: Date.now() + ttlMs,
+          promise: Promise.resolve(value)
+        });
+        if (db && typeof db.setCacheEntry === "function") {
+          await db.setCacheEntry(key, value, ttlMs).catch(() => {});
+        }
         return value;
       } catch (err) {
+        if (staleCandidate) {
+          setL1(key, {
+            value: staleCandidate.payload,
+            hasValue: true,
+            expires: staleCandidate.expiresAt,
+            promise: Promise.resolve(staleCandidate.payload)
+          });
+          return staleCandidate.payload;
+        }
         store.delete(key);
         throw err;
       }
+    },
+    async waitForRevalidations() {
+      if (!revalidating.size) return;
+      await Promise.allSettled([...revalidating.values()]);
     },
     clear() {
       store.clear();
@@ -68,7 +177,7 @@ export function createComicVineLimiter({
   return createJikanLimiter({ minIntervalMs, sleep });
 }
 
-export const defaultMetadataCache = createMetadataCache();
+export const defaultMetadataCache = createMetadataCache({ db: defaultDb });
 export const defaultJikanLimiter = createJikanLimiter();
 export const defaultComicVineLimiter = createComicVineLimiter();
 
@@ -97,6 +206,7 @@ export async function jikanFetch(
     limiter = defaultJikanLimiter,
     ttlMs = 15 * 60 * 1000,
     retryDelayMs = 1100,
+    preferFresh = false,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   } = {}
 ) {
@@ -122,7 +232,8 @@ export async function jikanFetch(
         }
         return res.json();
       }),
-    ttlMs
+    ttlMs,
+    { preferFresh }
   );
 }
 
@@ -502,6 +613,221 @@ export async function fetchOpenLibraryWorkDescription(
   );
 }
 
+const ANILIST_MEDIA_FIELDS = `
+  id
+  idMal
+  type
+  isAdult
+  siteUrl
+  title { romaji english native }
+  coverImage { extraLarge large }
+  bannerImage
+  averageScore
+  episodes
+  chapters
+  volumes
+  duration
+  seasonYear
+  startDate { year }
+  status
+  genres
+  description(asHtml: false)
+  trailer { id site thumbnail }
+  studios(isMain: true) { nodes { name } }
+  staff(perPage: 4, sort: RELEVANCE) { edges { node { name { full } } } }
+`;
+
+export function normalizeAniListMedia(m, fallbackType = "anime") {
+  if (!m || m.isAdult) return null;
+  const genres = Array.isArray(m.genres) ? m.genres.filter(Boolean) : [];
+  if (genres.some((g) => /^(hentai|ecchi|erotica)$/i.test(String(g)))) return null;
+  const isManga = m.type === "MANGA" || fallbackType === "manga";
+  const score = Number(m.averageScore) > 0 ? Number((Number(m.averageScore) / 10).toFixed(1)) : null;
+  const malId = Number(m.idMal) > 0 ? String(m.idMal) : null;
+  const title = m.title?.english || m.title?.romaji || m.title?.native || (isManga ? "Untitled manga" : "Untitled anime");
+  const trailer =
+    m.trailer?.site && String(m.trailer.site).toLowerCase() === "youtube" && m.trailer?.id
+      ? normalizeYouTubeTrailer({
+          youtubeId: m.trailer.id,
+          title: `${title} Official Trailer`
+        })
+      : null;
+  const studios = (m.studios?.nodes || []).map((s) => s?.name).filter(Boolean);
+  const authors = (m.staff?.edges || []).map((e) => e?.node?.name?.full).filter(Boolean);
+  const statusMap = {
+    RELEASING: "ongoing",
+    FINISHED: "finished",
+    HIATUS: "hiatus",
+    CANCELLED: "cancelled"
+  };
+
+  return {
+    id: isManga ? `anilist-manga:${m.id}` : `anilist:${m.id}`,
+    sourceId: String(m.id),
+    ...(malId ? { mal_id: malId } : {}),
+    provider: isManga ? "anilist-manga" : "anilist",
+    source: isManga ? "anilist-manga" : "anilist",
+    mediaType: isManga ? "manga" : "anime",
+    title,
+    originalTitle: m.title?.native || m.title?.romaji || "",
+    year: String(m.seasonYear || m.startDate?.year || ""),
+    overview: cleanSynopsisText(m.description || ""),
+    poster: m.coverImage?.extraLarge || m.coverImage?.large || "",
+    backdrop: m.bannerImage || m.coverImage?.extraLarge || "",
+    rating: score,
+    anilistRating: score,
+    ratingSource: score ? "AL" : "",
+    genres,
+    studios,
+    authors,
+    episodes: Number(isManga ? m.chapters : m.episodes) || null,
+    volumes: isManga ? Number(m.volumes || 0) || null : null,
+    runtime: !isManga && m.duration ? `${m.duration} min` : "",
+    status: statusMap[m.status] || "unknown",
+    network: (isManga ? authors : studios).join(", "),
+    url: m.siteUrl || (isManga ? `https://anilist.co/manga/${m.id}` : `https://anilist.co/anime/${m.id}`),
+    ...(malId ? { malUrl: `https://myanimelist.net/${isManga ? "manga" : "anime"}/${malId}` } : {}),
+    trailer
+  };
+}
+
+async function anilistGraphQL(query, variables, { fetchImpl = globalThis.fetch } = {}) {
+  const res = await fetchImpl("https://graphql.anilist.co", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "User-Agent": DEFAULT_UA
+    },
+    body: JSON.stringify({ query, variables }),
+    signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined
+  });
+  if (!res.ok) {
+    throw makeError(`AniList HTTP ${res.status}`, res.status);
+  }
+  const payload = await res.json();
+  if (payload?.errors?.length && !payload?.data) {
+    throw makeError(payload.errors[0]?.message || "AniList GraphQL error", 502);
+  }
+  return payload?.data || null;
+}
+
+export async function fetchAniListFallback({
+  mediaType = "anime",
+  malId = "",
+  anilistId = "",
+  title = "",
+  originalTitle = "",
+  year = "",
+  fetchImpl = globalThis.fetch,
+  cache = defaultMetadataCache,
+  preferFresh = false
+} = {}) {
+  const isManga = mediaType === "manga";
+  const gqlType = isManga ? "MANGA" : "ANIME";
+  const cleanAlId = /^\d+$/.test(String(anilistId || "").trim()) ? String(anilistId).trim() : "";
+  const cleanMalId = /^\d+$/.test(String(malId || "").trim()) ? String(malId).trim() : "";
+  const searchTitle = String(title || originalTitle || "").trim();
+  if (!cleanAlId && !cleanMalId && !searchTitle) return null;
+
+  const cacheKey = `anilist:fb:${gqlType}:${cleanAlId || cleanMalId || normMatchText(searchTitle)}:${year || ""}`;
+  return cache.getOrLoad(
+    cacheKey,
+    async () => {
+      let media = null;
+      if (cleanAlId) {
+        const data = await anilistGraphQL(
+          `query ($id: Int, $type: MediaType) { Media(id: $id, type: $type, isAdult: false) { ${ANILIST_MEDIA_FIELDS} } }`,
+          { id: Number(cleanAlId), type: gqlType },
+          { fetchImpl }
+        );
+        media = data?.Media || null;
+      } else if (cleanMalId) {
+        const data = await anilistGraphQL(
+          `query ($idMal: Int, $type: MediaType) { Media(idMal: $idMal, type: $type, isAdult: false) { ${ANILIST_MEDIA_FIELDS} } }`,
+          { idMal: Number(cleanMalId), type: gqlType },
+          { fetchImpl }
+        );
+        media = data?.Media || null;
+      } else {
+        const data = await anilistGraphQL(
+          `query ($search: String, $type: MediaType) {
+            Page(page: 1, perPage: 6) {
+              media(search: $search, type: $type, isAdult: false, sort: POPULARITY_DESC) {
+                ${ANILIST_MEDIA_FIELDS}
+              }
+            }
+          }`,
+          { search: searchTitle, type: gqlType },
+          { fetchImpl }
+        );
+        const list = Array.isArray(data?.Page?.media) ? data.Page.media : [];
+        const normalizedCandidates = list.map((m) => normalizeAniListMedia(m, mediaType)).filter(Boolean);
+        return pickBestTitleMatch(normalizedCandidates, { title, originalTitle, year });
+      }
+      return normalizeAniListMedia(media, mediaType);
+    },
+    20 * 60 * 1000,
+    { preferFresh }
+  );
+}
+
+export async function searchAniListCatalog(
+  query,
+  { mediaType = "anime", limit = 10, fetchImpl = globalThis.fetch, cache = defaultMetadataCache } = {}
+) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  const gqlType = mediaType === "manga" ? "MANGA" : "ANIME";
+  const cacheKey = `anilist:search:${gqlType}:${normMatchText(q)}:${limit}`;
+  return cache.getOrLoad(
+    cacheKey,
+    async () => {
+      const data = await anilistGraphQL(
+        `query ($search: String, $type: MediaType, $perPage: Int) {
+          Page(page: 1, perPage: $perPage) {
+            media(search: $search, type: $type, isAdult: false, genre_not_in: ["Hentai", "Ecchi", "Erotica"], sort: POPULARITY_DESC) {
+              ${ANILIST_MEDIA_FIELDS}
+            }
+          }
+        }`,
+        { search: q, type: gqlType, perPage: limit },
+        { fetchImpl }
+      );
+      return (data?.Page?.media || []).map((m) => normalizeAniListMedia(m, mediaType)).filter(Boolean);
+    },
+    15 * 60 * 1000
+  );
+}
+
+export async function fetchAniListPopular({
+  mediaType = "anime",
+  limit = 12,
+  fetchImpl = globalThis.fetch,
+  cache = defaultMetadataCache
+} = {}) {
+  const gqlType = mediaType === "manga" ? "MANGA" : "ANIME";
+  const cacheKey = `anilist:popular:${gqlType}:${limit}`;
+  return cache.getOrLoad(
+    cacheKey,
+    async () => {
+      const data = await anilistGraphQL(
+        `query ($type: MediaType, $perPage: Int) {
+          Page(page: 1, perPage: $perPage) {
+            media(type: $type, isAdult: false, genre_not_in: ["Hentai", "Ecchi", "Erotica"], sort: TRENDING_DESC) {
+              ${ANILIST_MEDIA_FIELDS}
+            }
+          }
+        }`,
+        { type: gqlType, perPage: limit },
+        { fetchImpl }
+      );
+      return (data?.Page?.media || []).map((m) => normalizeAniListMedia(m, mediaType)).filter(Boolean);
+    },
+    20 * 60 * 1000
+  );
+}
+
 export async function resolveExternalMetadata(
   {
     id = "",
@@ -526,12 +852,15 @@ export async function resolveExternalMetadata(
     fetchImpl = globalThis.fetch,
     cache = defaultMetadataCache,
     limiter = defaultJikanLimiter,
-    comicVineLimiter = defaultComicVineLimiter
+    comicVineLimiter = defaultComicVineLimiter,
+    preferFresh = false
   } = {}
 ) {
   const providersUsed = [];
   const enriched = {};
   const idStr = String(id || "");
+  const anilistIdMatch = idStr.match(/^anilist(?:-manga)?:(\d+)$/i);
+  const anilistId = anilistIdMatch?.[1] || "";
   const knownIds = extractExternalIds({
     id,
     provider,
@@ -544,10 +873,11 @@ export async function resolveExternalMetadata(
   });
 
   if (mediaType === "anime") {
+    let animeNorm = null;
     try {
       let animeData = null;
       if (knownIds.mal_id) {
-        const res = await jikanFetch(`/anime/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter });
+        const res = await jikanFetch(`/anime/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter, preferFresh });
         animeData = res?.data || null;
       } else {
         const firstQuery = String(originalTitle || title || "").trim();
@@ -555,14 +885,16 @@ export async function resolveExternalMetadata(
           let res = await jikanFetch(`/anime?q=${encodeURIComponent(firstQuery)}&limit=6&sfw=true`, {
             fetchImpl,
             cache,
-            limiter
+            limiter,
+            preferFresh
           });
           let list = Array.isArray(res?.data) ? res.data : [];
           if (!list.length && originalTitle && title && originalTitle !== title) {
             res = await jikanFetch(`/anime?q=${encodeURIComponent(title)}&limit=6&sfw=true`, {
               fetchImpl,
               cache,
-              limiter
+              limiter,
+              preferFresh
             });
             list = Array.isArray(res?.data) ? res.data : [];
           }
@@ -570,45 +902,70 @@ export async function resolveExternalMetadata(
         }
       }
       if (animeData) {
-        const norm = normalizeJikanAnime(animeData);
-        if (norm) {
-          providersUsed.push("jikan");
-          Object.assign(enriched, {
-            mal_id: norm.mal_id,
-            rating: norm.rating,
-            malScore: norm.malScore,
-            ratingSource: norm.ratingSource,
-            voteCount: norm.voteCount,
-            overview: norm.overview,
-            background: norm.background,
-            trailer: norm.trailer,
-            malUrl: norm.malUrl,
-            url: norm.url,
-            genres: norm.genres,
-            themes: norm.themes,
-            studios: norm.studios,
-            episodes: norm.episodes,
-            runtime: norm.runtime,
-            season: norm.season,
-            source: norm.source,
-            status: norm.status,
-            network: norm.network,
-            poster: norm.poster,
-            backdrop: norm.backdrop
-          });
-        }
+        animeNorm = normalizeJikanAnime(animeData);
+        if (animeNorm) providersUsed.push("jikan");
       }
     } catch {
-      // swallow so UI can keep existing data
+      animeNorm = null;
+    }
+
+    if (!animeNorm) {
+      try {
+        const alFallback = await fetchAniListFallback({
+          mediaType: "anime",
+          malId: knownIds.mal_id,
+          anilistId,
+          title,
+          originalTitle,
+          year,
+          fetchImpl,
+          cache,
+          preferFresh
+        });
+        if (alFallback) {
+          animeNorm = alFallback;
+          providersUsed.push("anilist");
+        }
+      } catch {
+        // leave empty if AniList also unavailable
+      }
+    }
+
+    if (animeNorm) {
+      Object.assign(enriched, {
+        ...(animeNorm.mal_id ? { mal_id: animeNorm.mal_id } : {}),
+        rating: animeNorm.rating,
+        ...(animeNorm.malScore ? { malScore: animeNorm.malScore } : {}),
+        ...(animeNorm.anilistRating ? { anilistRating: animeNorm.anilistRating } : {}),
+        ratingSource: animeNorm.ratingSource,
+        ...(animeNorm.voteCount ? { voteCount: animeNorm.voteCount } : {}),
+        overview: animeNorm.overview,
+        ...(animeNorm.background ? { background: animeNorm.background } : {}),
+        trailer: animeNorm.trailer,
+        ...(animeNorm.malUrl ? { malUrl: animeNorm.malUrl } : {}),
+        url: animeNorm.url,
+        genres: animeNorm.genres,
+        ...(animeNorm.themes ? { themes: animeNorm.themes } : {}),
+        studios: animeNorm.studios,
+        episodes: animeNorm.episodes,
+        runtime: animeNorm.runtime,
+        ...(animeNorm.season ? { season: animeNorm.season } : {}),
+        ...(animeNorm.source ? { source: animeNorm.source } : {}),
+        status: animeNorm.status,
+        network: animeNorm.network,
+        poster: animeNorm.poster,
+        backdrop: animeNorm.backdrop
+      });
     }
     return { item: enriched, providersUsed };
   }
 
   if (mediaType === "manga") {
+    let mangaNorm = null;
     try {
       let mangaData = null;
       if (knownIds.mal_id) {
-        const res = await jikanFetch(`/manga/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter });
+        const res = await jikanFetch(`/manga/${knownIds.mal_id}/full`, { fetchImpl, cache, limiter, preferFresh });
         mangaData = res?.data || null;
       } else {
         const q = String(title || originalTitle || "").trim();
@@ -616,39 +973,64 @@ export async function resolveExternalMetadata(
           const res = await jikanFetch(`/manga?q=${encodeURIComponent(q)}&limit=6&sfw=true`, {
             fetchImpl,
             cache,
-            limiter
+            limiter,
+            preferFresh
           });
           mangaData = pickBestTitleMatch(res?.data || [], { title, originalTitle, year });
         }
       }
       if (mangaData) {
-        const norm = normalizeJikanManga(mangaData);
-        if (norm) {
-          providersUsed.push("jikan-manga");
-          Object.assign(enriched, {
-            mal_id: norm.mal_id,
-            rating: norm.rating,
-            malScore: norm.malScore,
-            ratingSource: norm.ratingSource,
-            voteCount: norm.voteCount,
-            overview: norm.overview,
-            background: norm.background,
-            trailer: norm.trailer,
-            authors: norm.authors,
-            malUrl: norm.malUrl,
-            url: norm.url,
-            episodes: norm.episodes,
-            volumes: norm.volumes,
-            status: norm.status,
-            genres: norm.genres,
-            themes: norm.themes,
-            network: norm.network,
-            poster: norm.poster
-          });
-        }
+        mangaNorm = normalizeJikanManga(mangaData);
+        if (mangaNorm) providersUsed.push("jikan-manga");
       }
     } catch {
-      // keep existing metadata if Jikan is unreachable
+      mangaNorm = null;
+    }
+
+    if (!mangaNorm) {
+      try {
+        const alFallback = await fetchAniListFallback({
+          mediaType: "manga",
+          malId: knownIds.mal_id,
+          anilistId,
+          title,
+          originalTitle,
+          year,
+          fetchImpl,
+          cache,
+          preferFresh
+        });
+        if (alFallback) {
+          mangaNorm = alFallback;
+          providersUsed.push("anilist-manga");
+        }
+      } catch {
+        // leave empty if AniList also unavailable
+      }
+    }
+
+    if (mangaNorm) {
+      Object.assign(enriched, {
+        ...(mangaNorm.mal_id ? { mal_id: mangaNorm.mal_id } : {}),
+        rating: mangaNorm.rating,
+        ...(mangaNorm.malScore ? { malScore: mangaNorm.malScore } : {}),
+        ...(mangaNorm.anilistRating ? { anilistRating: mangaNorm.anilistRating } : {}),
+        ratingSource: mangaNorm.ratingSource,
+        ...(mangaNorm.voteCount ? { voteCount: mangaNorm.voteCount } : {}),
+        overview: mangaNorm.overview,
+        ...(mangaNorm.background ? { background: mangaNorm.background } : {}),
+        trailer: mangaNorm.trailer,
+        authors: mangaNorm.authors,
+        ...(mangaNorm.malUrl ? { malUrl: mangaNorm.malUrl } : {}),
+        url: mangaNorm.url,
+        episodes: mangaNorm.episodes,
+        volumes: mangaNorm.volumes,
+        status: mangaNorm.status,
+        genres: mangaNorm.genres,
+        ...(mangaNorm.themes ? { themes: mangaNorm.themes } : {}),
+        network: mangaNorm.network,
+        poster: mangaNorm.poster
+      });
     }
     return { item: enriched, providersUsed };
   }
