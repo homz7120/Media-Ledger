@@ -38,14 +38,22 @@ export function parseStremioWatchedBitfield(watched) {
   }
 }
 
-function parseEpisodeFromVideoId(videoId) {
-  if (typeof videoId !== "string" || !videoId.trim()) return 0;
+export function parseSeasonEpisodeFromVideoId(videoId) {
+  if (typeof videoId !== "string" || !videoId.trim()) return { season: 0, episode: 0 };
   const parts = videoId.trim().split(":");
   if (parts.length >= 3) {
     const ep = Number(parts[parts.length - 1]);
-    if (Number.isFinite(ep) && ep > 0 && ep < 5000) return Math.floor(ep);
+    const season = Number(parts[parts.length - 2]);
+    return {
+      season: Number.isFinite(season) && season > 0 && season < 200 ? Math.floor(season) : 0,
+      episode: Number.isFinite(ep) && ep > 0 && ep < 5000 ? Math.floor(ep) : 0
+    };
   }
-  return 0;
+  return { season: 0, episode: 0 };
+}
+
+function parseEpisodeFromVideoId(videoId) {
+  return parseSeasonEpisodeFromVideoId(videoId).episode;
 }
 
 function decodeHtmlEntities(str) {

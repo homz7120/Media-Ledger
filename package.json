@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "sync": "node scripts/syncCatalog.js",
-    "check": "node --check server/index.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js && node --check src/seasonAwareness.js && node --check src/crunchyrollImport.js && node --check src/externalIds.js && node --check src/stremioSync.js",
+    "check": "node --check server/index.js && node --check server/stremio.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js && node --check src/seasonAwareness.js && node --check src/crunchyrollImport.js && node --check src/externalIds.js && node --check src/stremioSync.js",
     "lint": "node --check server/index.js",
     "test": "node --test src/*.test.js server/*.test.js"
   },
