@@ -1,6 +1,21 @@
-import React, { useEffect, useState } from "react";
-import { Check, CheckCircle2, Loader2, LogOut, RefreshCw, Tv, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ListFilter,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Tv,
+  Undo2,
+  X,
+  Zap
+} from "lucide-react";
+import {
+  applyBatchTriageAction,
   buildMediaStremioDiff,
   clearStremioIgnored,
   fetchStremioWatched,
@@ -10,9 +25,44 @@ import {
   stremioLogin
 } from "./stremioSync.js";
 
-const CAT_LABELS = { movie: "فيلم", tv: "مسلسل", anime: "أنمي" };
+function itemKey(item) {
+  return String(item._kind === "update" ? item.libraryId : item.stremioId);
+}
 
-export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated, onApply, onClose }) {
+function hydrateQueueItems(diff) {
+  if (!diff) return [];
+  const upd = (diff.updates || []).map((u) => ({
+    ...u,
+    _kind: "update",
+    _key: String(u.libraryId),
+    category: u.category || "tv",
+    proposedStatus: u.proposedStatus || "watching",
+    season: Number(u.season || (u.category === "movie" ? 0 : 1)),
+    episode: Number(u.episode ?? u.proposedWatched ?? 0)
+  }));
+  const nw = (diff.newItems || []).map((n) => ({
+    ...n,
+    _kind: "new",
+    _key: String(n.stremioId),
+    category: n.category || "tv",
+    proposedStatus: n.proposedStatus || (n.isAmbiguous ? "planned" : "watching"),
+    season: Number(n.season || (n.category === "movie" ? 0 : 1)),
+    episode: Number(n.episode ?? n.watchedCount ?? 0)
+  }));
+  return [...upd, ...nw];
+}
+
+export default function StremioCanvasModal({
+  library,
+  initialDiff,
+  lastBatch = null,
+  lang = "ar",
+  onDiffUpdated,
+  onApply,
+  onUndoLastBatch,
+  onClose
+}) {
+  const isAr = lang === "ar";
   const [authKey, setAuthKey] = useState(() => localStorage.getItem(STREMIO_AUTH_KEY_STORAGE) || "");
   const [emailSaved, setEmailSaved] = useState(() => localStorage.getItem(STREMIO_EMAIL_STORAGE) || "");
   const [emailInput, setEmailInput] = useState("");
@@ -20,14 +70,16 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [diff, setDiff] = useState(initialDiff || null);
-  const [selUpd, setSelUpd] = useState(() => new Set((initialDiff?.updates || []).map((u) => u.libraryId)));
-  const [selNew, setSelNew] = useState(() => new Set((initialDiff?.newItems || []).map((n) => n.stremioId)));
+  const [queue, setQueue] = useState(() => hydrateQueueItems(initialDiff));
+  const [mode, setMode] = useState("choose"); // "choose" | "triage"
+  const [searchTerm, setSearchTerm] = useState("");
+  const [filter, setFilter] = useState("all"); // "all" | "needs-review" | "no-progress" | "updates" | "new"
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   useEffect(() => {
     if (initialDiff) {
       setDiff(initialDiff);
-      setSelUpd(new Set(initialDiff.updates.map((u) => u.libraryId)));
-      setSelNew(new Set(initialDiff.newItems.map((n) => n.stremioId)));
+      setQueue(hydrateQueueItems(initialDiff));
     }
   }, [initialDiff]);
 
@@ -38,11 +90,11 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
       const { items } = await fetchStremioWatched(key);
       const computed = buildMediaStremioDiff(items, library);
       setDiff(computed);
-      setSelUpd(new Set(computed.updates.map((u) => u.libraryId)));
-      setSelNew(new Set(computed.newItems.map((n) => n.stremioId)));
+      setQueue(hydrateQueueItems(computed));
+      setSelectedIds(new Set());
       onDiffUpdated?.(computed);
     } catch (err) {
-      setError(err?.message || "تعذر جلب مكتبة Stremio.");
+      setError(err?.message || (isAr ? "تعذر جلب مكتبة Stremio." : "Could not fetch Stremio library."));
     } finally {
       setLoading(false);
     }
@@ -61,7 +113,7 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
       setPasswordInput("");
       await runSync(session.authKey);
     } catch (err) {
-      setError(err?.message || "فشل تسجيل الدخول إلى Stremio.");
+      setError(err?.message || (isAr ? "فشل تسجيل الدخول إلى Stremio." : "Stremio login failed."));
       setLoading(false);
     }
   };
@@ -72,38 +124,141 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
     setAuthKey("");
     setEmailSaved("");
     setDiff(null);
+    setQueue([]);
+    setSelectedIds(new Set());
     onDiffUpdated?.(null);
   };
 
-  const updates = diff?.updates || [];
-  const newItems = diff?.newItems || [];
-  const totalCount = updates.length + newItems.length;
-  const chosenUpdates = updates.filter((u) => selUpd.has(u.libraryId));
-  const chosenNew = newItems.filter((n) => selNew.has(n.stremioId));
-  const selectedTotal = chosenUpdates.length + chosenNew.length;
+  const counts = useMemo(() => {
+    let needsReview = 0;
+    let noProgress = 0;
+    let updatesCount = 0;
+    let newCount = 0;
+    let skipped = 0;
+    for (const item of queue) {
+      if (item.needsReview || item.isAmbiguous || item.autoGuessed) needsReview++;
+      if (!item.hasEpisodeProgress) noProgress++;
+      if (item._kind === "update") updatesCount++;
+      else newCount++;
+      if (item.proposedStatus === "skip") skipped++;
+    }
+    return { total: queue.length, needsReview, noProgress, updatesCount, newCount, skipped };
+  }, [queue]);
+
+  const filteredQueue = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return queue.filter((item) => {
+      if (filter === "needs-review" && !(item.needsReview || item.isAmbiguous || item.autoGuessed)) return false;
+      if (filter === "no-progress" && item.hasEpisodeProgress) return false;
+      if (filter === "updates" && item._kind !== "update") return false;
+      if (filter === "new" && item._kind !== "new") return false;
+      if (q) {
+        const hay = `${item.title || ""} ${item.stremioId || ""} ${item.libraryId || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [queue, filter, searchTerm]);
+
+  const updateItem = (key, patch) => {
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (item._key !== key) return item;
+        const next = { ...item, ...patch };
+        if (patch.category) {
+          next.autoGuessed = false;
+          if (patch.category === "movie") {
+            next.totalEpisodes = 1;
+            next.season = 0;
+            next.episode = 0;
+          } else if (next.season === 0) {
+            next.season = 1;
+          }
+        }
+        return next;
+      })
+    );
+  };
+
+  const toggleSelect = (key) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const allSelected = filteredQueue.length > 0 && filteredQueue.every((i) => selectedIds.has(i._key));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const i of filteredQueue) next.delete(i._key);
+      } else {
+        for (const i of filteredQueue) next.add(i._key);
+      }
+      return next;
+    });
+  };
+
+  const applyBatch = (patch) => {
+    if (selectedIds.size === 0) return;
+    setQueue((prev) => applyBatchTriageAction(prev, selectedIds, patch));
+    setSelectedIds(new Set());
+  };
+
+  const commitQueue = (itemsToCommit, importMode) => {
+    const activeUpd = itemsToCommit.filter((i) => i._kind === "update" && i.proposedStatus !== "skip");
+    const activeNew = itemsToCommit.filter((i) => i._kind === "new" && i.proposedStatus !== "skip");
+    const skippedUpd = itemsToCommit.filter((i) => i._kind === "update" && i.proposedStatus === "skip");
+    const skippedNew = itemsToCommit.filter((i) => i._kind === "new" && i.proposedStatus === "skip");
+
+    if (activeUpd.length > 0 || activeNew.length > 0) {
+      onApply(activeUpd, activeNew, { mode: importMode });
+    }
+    if (skippedUpd.length > 0 || skippedNew.length > 0) {
+      ignoreStremioProposals(skippedUpd, skippedNew);
+    }
+
+    const cleared = { ...(diff || {}), updates: [], newItems: [] };
+    setDiff(cleared);
+    setQueue([]);
+    setSelectedIds(new Set());
+    onDiffUpdated?.(cleared);
+    onClose();
+  };
+
+  const handleQuickImport = () => {
+    if (queue.length === 0) return;
+    commitQueue(queue, "quick");
+  };
+
+  const handleTriageConfirm = () => {
+    if (queue.length === 0) return;
+    commitQueue(queue, "triage");
+  };
 
   const handleDismissAll = () => {
-    if (totalCount > 0) {
-      ignoreStremioProposals(updates, newItems);
-      const cleared = { ...diff, updates: [], newItems: [] };
+    if (queue.length > 0) {
+      ignoreStremioProposals(
+        queue.filter((i) => i._kind === "update"),
+        queue.filter((i) => i._kind === "new")
+      );
+      const cleared = { ...(diff || {}), updates: [], newItems: [] };
       setDiff(cleared);
+      setQueue([]);
+      setSelectedIds(new Set());
       onDiffUpdated?.(cleared);
     }
     onClose();
   };
 
-  const handleApply = () => {
-    if (selectedTotal === 0) return;
-    const skippedUpd = updates.filter((u) => !selUpd.has(u.libraryId));
-    const skippedNew = newItems.filter((n) => !selNew.has(n.stremioId));
-    onApply(chosenUpdates, chosenNew);
-    if (skippedUpd.length > 0 || skippedNew.length > 0) {
-      ignoreStremioProposals(skippedUpd, skippedNew);
-    }
-    const cleared = { ...diff, updates: [], newItems: [] };
-    setDiff(cleared);
-    onDiffUpdated?.(cleared);
-    onClose();
+  const activeCount = counts.total - counts.skipped;
+  const catLabel = (c) => {
+    if (c === "anime") return isAr ? "أنمي" : "Anime";
+    if (c === "movie") return isAr ? "فيلم" : "Movie";
+    return isAr ? "مسلسل" : "Series";
   };
 
   return (
@@ -112,18 +267,30 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
       role="presentation"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <section className="settings-modal" style={{ maxWidth: "700px" }} role="dialog" aria-modal="true" aria-label="Stremio Review Canvas">
+      <section
+        className="settings-modal"
+        style={{ maxWidth: "780px", width: "min(96vw, 780px)" }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isAr ? "مزامنة Stremio" : "Stremio Staging Queue"}
+        dir={isAr ? "rtl" : "ltr"}
+      >
         <div className="settings-heading">
           <div>
-            <p className="eyebrow"><Tv size={13} /> STREMIO REVIEW CANVAS</p>
-            <h2>مزامنة Stremio (أفلام، مسلسلات، أنمي)</h2>
-            <p>يقرأ الأعمال والحلقات المعلّمة بـ صح ✓ فقط — لا يُنقص أي تقدم، ويسألك قبل التطبيق.</p>
+            <p className="eyebrow"><Tv size={13} /> STREMIO STAGING QUEUE</p>
+            <h2>{isAr ? "مزامنة وفرز Stremio" : "Stremio Sync & Smart Triage"}</h2>
+            <p>
+              {isAr
+                ? "لا تُحفظ العناصر تلقائياً أبداً — تُعرض فقط الأعمال الجديدة أو المتغيرة للمراجعة."
+                : "Nothing is auto-inserted into your ledger — only new or changed items are staged for review."}
+            </p>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close">
             <X size={19} />
           </button>
         </div>
 
+        {/* Account bar / login */}
         {!authKey ? (
           <form onSubmit={handleLogin} style={{ display: "grid", gap: "10px", marginTop: "12px" }}>
             <input
@@ -131,7 +298,7 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
               required
               value={emailInput}
               onChange={(e) => setEmailInput(e.target.value)}
-              placeholder="البريد الإلكتروني في Stremio"
+              placeholder={isAr ? "البريد الإلكتروني في Stremio" : "Stremio email"}
               style={{ padding: "10px 12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.14)", background: "rgba(0,0,0,0.25)", color: "inherit" }}
             />
             <input
@@ -139,28 +306,46 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
               required
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="كلمة المرور"
+              placeholder={isAr ? "كلمة المرور" : "Password"}
               style={{ padding: "10px 12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.14)", background: "rgba(0,0,0,0.25)", color: "inherit" }}
             />
             <button type="submit" disabled={loading} className="button button-primary" style={{ justifyContent: "center" }}>
               {loading ? <Loader2 size={15} className="spin" /> : <Tv size={15} />}
-              <span>{loading ? "جارٍ الاتصال والفحص..." : "تسجيل الدخول وفحص الجديد"}</span>
+              <span>{loading ? (isAr ? "جارٍ الاتصال والفحص..." : "Connecting & scanning...") : (isAr ? "تسجيل الدخول وفحص الجديد" : "Sign In & Scan Diff")}</span>
             </button>
           </form>
         ) : (
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "12px", padding: "10px 12px", borderRadius: "12px", background: "rgba(255,255,255,0.04)" }}>
-            <span style={{ fontSize: "0.82rem" }}>الحساب: <b>{emailSaved || "Stremio"}</b></span>
+            <span style={{ fontSize: "0.82rem" }}>
+              {isAr ? "الحساب:" : "Account:"} <b>{emailSaved || "Stremio"}</b>
+            </span>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               <button type="button" className="button button-secondary" disabled={loading} onClick={() => runSync(authKey)}>
-                {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} فحص الآن
+                {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                <span>{isAr ? "فحص الآن" : "Scan Diff"}</span>
               </button>
               <button type="button" className="button button-secondary" disabled={loading} onClick={() => { clearStremioIgnored(); runSync(authKey); }}>
-                إعادة ضبط المتجاهَل
+                {isAr ? "إعادة ضبط المتجاهَل" : "Reset Skipped"}
               </button>
               <button type="button" className="button button-secondary" onClick={handleLogout}>
-                <LogOut size={14} /> فصل
+                <LogOut size={14} /> <span>{isAr ? "فصل" : "Disconnect"}</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Undo Last Import banner */}
+        {lastBatch && lastBatch.total > 0 && onUndoLastBatch && (
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "10px", padding: "9px 12px", borderRadius: "10px", background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.32)", fontSize: "0.8rem" }}>
+            <span>
+              {isAr
+                ? `آخر استيراد (${lastBatch.total} عمل · دفعة ${String(lastBatch.batchId).slice(-6)})`
+                : `Last import (${lastBatch.total} items · batch ${String(lastBatch.batchId).slice(-6)})`}
+            </span>
+            <button type="button" className="button button-secondary" onClick={onUndoLastBatch} style={{ padding: "5px 10px", fontSize: "0.76rem" }}>
+              <Undo2 size={13} />
+              <span>{isAr ? "تراجع عن آخر استيراد" : "Undo Last Import"}</span>
+            </button>
           </div>
         )}
 
@@ -170,71 +355,269 @@ export default function StremioCanvasModal({ library, initialDiff, onDiffUpdated
           </div>
         )}
 
-        {diff && (
-          <div style={{ marginTop: "14px", maxHeight: "340px", overflowY: "auto", display: "grid", gap: "10px" }}>
-            {totalCount === 0 ? (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "14px", borderRadius: "12px", background: "rgba(16,185,129,0.12)" }}>
-                <CheckCircle2 size={18} />
-                <span style={{ fontSize: "0.85rem" }}>مكتبتك محدّثة بالكامل! لا توجد أعمال أو حلقات جديدة معلّمة بصح ✓.</span>
-              </div>
-            ) : (
-              <>
-                {updates.length > 0 && (
-                  <div style={{ display: "grid", gap: "6px" }}>
-                    <div style={{ fontSize: "0.8rem", fontWeight: 700, opacity: 0.85 }}>تحديث أعمال موجودة ({updates.length})</div>
-                    {updates.map((u) => (
-                      <label key={u.libraryId} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 10px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={selUpd.has(u.libraryId)}
-                          onChange={() => setSelUpd((prev) => { const n = new Set(prev); n.has(u.libraryId) ? n.delete(u.libraryId) : n.add(u.libraryId); return n; })}
-                        />
-                        {u.poster && <img src={u.poster} alt="" style={{ width: "32px", height: "46px", objectFit: "cover", borderRadius: "6px" }} />}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: "0.85rem" }}>{u.title}</div>
-                          <div style={{ fontSize: "0.75rem", opacity: 0.78 }}>
-                            {CAT_LABELS[u.category] || u.category} · {u.currentWatched} ← <b>{u.proposedWatched}</b> (+{u.delta})
-                          </div>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                {newItems.length > 0 && (
-                  <div style={{ display: "grid", gap: "6px" }}>
-                    <div style={{ fontSize: "0.8rem", fontWeight: 700, opacity: 0.85 }}>أعمال جديدة معلّمة بصح ✓ ({newItems.length})</div>
-                    {newItems.map((n) => (
-                      <label key={n.stremioId} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 10px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={selNew.has(n.stremioId)}
-                          onChange={() => setSelNew((prev) => { const s = new Set(prev); s.has(n.stremioId) ? s.delete(n.stremioId) : s.add(n.stremioId); return s; })}
-                        />
-                        {n.poster && <img src={n.poster} alt="" style={{ width: "32px", height: "46px", objectFit: "cover", borderRadius: "6px" }} />}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: "0.85rem" }}>{n.title}</div>
-                          <div style={{ fontSize: "0.75rem", opacity: 0.78 }}>
-                            {CAT_LABELS[n.category] || n.category} · ✓ {n.watchedCount} {n.category === "movie" ? "(مكتمل)" : "حلقة"}
-                          </div>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
+        {/* Empty state */}
+        {diff && counts.total === 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "14px", marginTop: "14px", borderRadius: "12px", background: "rgba(16,185,129,0.12)" }}>
+            <CheckCircle2 size={18} />
+            <span style={{ fontSize: "0.85rem" }}>
+              {isAr
+                ? "مكتبتك محدّثة بالكامل! لا توجد أعمال جديدة أو متغيرة للمراجعة."
+                : "Your ledger is up to date! No new or changed Stremio items to review."}
+            </span>
           </div>
         )}
 
-        {totalCount > 0 && (
+        {/* Mode selector (Option A vs Option B) */}
+        {counts.total > 0 && mode === "choose" && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px", marginTop: "14px" }}>
+            <div style={{ padding: "14px", borderRadius: "14px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", display: "grid", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, fontSize: "0.95rem" }}>
+                <Zap size={17} style={{ color: "#f59e0b" }} />
+                <span>{isAr ? "الخيار أ — الإضافة السريعة" : "Option A — Quick Import"}</span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.78rem", opacity: 0.85, lineHeight: 1.55 }}>
+                {isAr
+                  ? `استيراد سريع لجميع العناصر (${counts.total}) باستخدام التخمين التلقائي والإعدادات الافتراضية.`
+                  : `Rapidly import all ${counts.total} staged items using auto-guesses and default statuses.`}
+              </p>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", fontSize: "0.73rem", padding: "7px 9px", borderRadius: "8px", background: "rgba(245,158,11,0.12)", color: "#fcd34d" }}>
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: "1px" }} />
+                <span>
+                  {isAr
+                    ? "تنبيه: الإضافة السريعة أقل دقة وقد تحتاج تعديل النوع أو الحلقة لاحقاً. يمكنك التراجع بضغطة واحدة."
+                    : "Disclaimer: Quick Import is less accurate for ambiguous titles. You can undo the entire batch in one click."}
+                </span>
+              </div>
+              <button type="button" className="button button-secondary" onClick={handleQuickImport} style={{ justifyContent: "center" }}>
+                <Zap size={14} />
+                <span>{isAr ? `استيراد سريع (${counts.total})` : `Quick Import (${counts.total})`}</span>
+              </button>
+            </div>
+
+            <div style={{ padding: "14px", borderRadius: "14px", background: "rgba(124,92,255,0.1)", border: "1px solid rgba(124,92,255,0.4)", display: "grid", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, fontSize: "0.95rem" }}>
+                <ListFilter size={17} style={{ color: "#a78bfa" }} />
+                <span>{isAr ? "الخيار ب — شاشة الفرز الذكية" : "Option B — Smart Triage Queue"}</span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.78rem", opacity: 0.85, lineHeight: 1.55 }}>
+                {isAr
+                  ? "مراجعة سريعة ببطاقات مريحة للجوال مع بحث وفلاتر وتحديد متعدد لتصنيف الأنمي والمسلسلات والأفلام وتحديد الحلقة."
+                  : "Mobile-friendly card list with search, filters, and multi-select batch actions to classify Anime/Series/Movie and set episode progress."}
+              </p>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", fontSize: "0.72rem" }}>
+                <span style={{ padding: "3px 8px", borderRadius: "99px", background: "rgba(255,255,255,0.08)" }}>
+                  {isAr ? `المجموع: ${counts.total}` : `Total: ${counts.total}`}
+                </span>
+                {counts.needsReview > 0 && (
+                  <span style={{ padding: "3px 8px", borderRadius: "99px", background: "rgba(245,158,11,0.2)", color: "#fcd34d" }}>
+                    {isAr ? `يحتاج مراجعة: ${counts.needsReview}` : `Needs Review: ${counts.needsReview}`}
+                  </span>
+                )}
+              </div>
+              <button type="button" className="button button-primary" onClick={() => setMode("triage")} style={{ justifyContent: "center" }}>
+                <ListFilter size={14} />
+                <span>{isAr ? "فتح شاشة الفرز الذكية" : "Open Smart Triage"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Option B: Smart Triage Card List */}
+        {counts.total > 0 && mode === "triage" && (
+          <div style={{ marginTop: "14px", display: "grid", gap: "10px" }}>
+            {/* Search & filters */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+              <div style={{ flex: "1 1 180px", position: "relative" }}>
+                <Search size={14} style={{ position: "absolute", top: "50%", transform: "translateY(-50%)", [isAr ? "right" : "left"]: "10px", opacity: 0.6 }} />
+                <input
+                  type="search"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder={isAr ? "ابحث في قائمة الانتظار..." : "Search staged items..."}
+                  style={{ width: "100%", padding: isAr ? "8px 30px 8px 10px" : "8px 10px 8px 30px", borderRadius: "9px", border: "1px solid rgba(255,255,255,0.14)", background: "rgba(0,0,0,0.25)", color: "inherit", fontSize: "0.82rem" }}
+                />
+              </div>
+              <button type="button" className="button button-secondary" onClick={() => setMode("choose")} style={{ padding: "7px 10px", fontSize: "0.75rem" }}>
+                {isAr ? "تبديل الوضع" : "Switch Mode"}
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              {[
+                { id: "all", label: isAr ? `الكل (${counts.total})` : `All (${counts.total})` },
+                { id: "needs-review", label: isAr ? `يحتاج مراجعة (${counts.needsReview})` : `Needs Review (${counts.needsReview})` },
+                { id: "no-progress", label: isAr ? `بدون تقدم حلقات (${counts.noProgress})` : `No Episode Progress (${counts.noProgress})` },
+                { id: "updates", label: isAr ? `تحديثات (${counts.updatesCount})` : `Updates (${counts.updatesCount})` },
+                { id: "new", label: isAr ? `جديد (${counts.newCount})` : `New (${counts.newCount})` }
+              ].map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setFilter(chip.id)}
+                  className={filter === chip.id ? "button button-primary" : "button button-secondary"}
+                  style={{ padding: "5px 10px", fontSize: "0.74rem", borderRadius: "99px" }}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Multi-select batch action bar */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", padding: "8px 10px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", fontSize: "0.75rem" }}>
+              <button type="button" className="button button-secondary" onClick={toggleSelectAllFiltered} style={{ padding: "4px 8px", fontSize: "0.72rem" }}>
+                {filteredQueue.length > 0 && filteredQueue.every((i) => selectedIds.has(i._key))
+                  ? (isAr ? "إلغاء تحديد الكل" : "Clear Selection")
+                  : (isAr ? `تحديد الظاهر (${filteredQueue.length})` : `Select Visible (${filteredQueue.length})`)}
+              </button>
+              {selectedIds.size > 0 && (
+                <>
+                  <span style={{ opacity: 0.8 }}>{isAr ? `المحدد: ${selectedIds.size}` : `Selected: ${selectedIds.size}`}</span>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ category: "anime" })}>{isAr ? "→ أنمي" : "→ Anime"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ category: "tv" })}>{isAr ? "→ مسلسل" : "→ Series"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ category: "movie" })}>{isAr ? "→ فيلم" : "→ Movie"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "watching" })}>{isAr ? "→ قيد المشاهدة" : "→ Watching"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "completed" })}>{isAr ? "→ مكتمل" : "→ Completed"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "planned" })}>{isAr ? "→ لاحقاً" : "→ Plan"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "skip" })}>{isAr ? "→ تجاهل" : "→ Skip"}</button>
+                </>
+              )}
+            </div>
+
+            {/* Responsive card list */}
+            <div style={{ maxHeight: "360px", overflowY: "auto", display: "grid", gap: "8px", paddingInlineEnd: "2px" }}>
+              {filteredQueue.length === 0 ? (
+                <div style={{ padding: "14px", textAlign: "center", opacity: 0.7, fontSize: "0.82rem" }}>
+                  {isAr ? "لا توجد عناصر مطابقة للفلتر." : "No items match this filter."}
+                </div>
+              ) : (
+                filteredQueue.map((item) => {
+                  const isSkipped = item.proposedStatus === "skip";
+                  const isAmbiguous = item.isAmbiguous || !item.hasEpisodeProgress;
+                  return (
+                    <div
+                      key={item._key}
+                      style={{
+                        display: "grid",
+                        gap: "8px",
+                        padding: "10px",
+                        borderRadius: "12px",
+                        opacity: isSkipped ? 0.55 : 1,
+                        background: isAmbiguous ? "rgba(245,158,11,0.08)" : "rgba(255,255,255,0.04)",
+                        border: isAmbiguous ? "1px solid rgba(245,158,11,0.35)" : "1px solid rgba(255,255,255,0.08)"
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: "10px", alignItems: "flex-start" }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(item._key)}
+                          onChange={() => toggleSelect(item._key)}
+                          style={{ marginTop: "4px" }}
+                          aria-label={item.title}
+                        />
+                        {item.poster && (
+                          <img src={item.poster} alt="" style={{ width: "38px", height: "54px", objectFit: "cover", borderRadius: "7px", flexShrink: 0 }} />
+                        )}
+                        <div style={{ flex: 1, minWidth: 0, display: "grid", gap: "4px" }}>
+                          <div style={{ fontWeight: 700, fontSize: "0.88rem", lineHeight: 1.3 }}>{item.title}</div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", fontSize: "0.7rem" }}>
+                            <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(255,255,255,0.09)" }}>
+                              {item._kind === "update" ? (isAr ? "تحديث" : "Update") : (isAr ? "جديد" : "New")} · {catLabel(item.category)}
+                            </span>
+                            {item.autoGuessed && (
+                              <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(124,92,255,0.25)", color: "#ddd6fe", display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                <Sparkles size={10} /> {isAr ? "تخمين تلقائي: أنمي" : "Auto-guessed: Anime"}
+                              </span>
+                            )}
+                            {isAmbiguous && (
+                              <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(245,158,11,0.22)", color: "#fcd34d" }}>
+                                {isAr ? "بدون تقدم حلقات · يحتاج تحديد" : "No episode progress · Needs review"}
+                              </span>
+                            )}
+                            {item._kind === "update" && (
+                              <span style={{ opacity: 0.78 }}>
+                                {item.currentWatched} ← <b>{item.proposedWatched}</b>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Per-item Type + Status + Season/Episode controls */}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                        <select
+                          aria-label={isAr ? "النوع" : "Media Type"}
+                          value={item.category}
+                          onChange={(e) => updateItem(item._key, { category: e.target.value })}
+                          style={{ padding: "6px 8px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(15,23,42,0.85)", color: "inherit", fontSize: "0.78rem" }}
+                        >
+                          <option value="anime">{isAr ? "أنمي (Anime)" : "Anime"}</option>
+                          <option value="tv">{isAr ? "مسلسل (Series)" : "Series"}</option>
+                          <option value="movie">{isAr ? "فيلم (Movie)" : "Movie"}</option>
+                        </select>
+
+                        <select
+                          aria-label={isAr ? "الحالة" : "Status"}
+                          value={item.proposedStatus}
+                          onChange={(e) => updateItem(item._key, { proposedStatus: e.target.value })}
+                          style={{ padding: "6px 8px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(15,23,42,0.85)", color: "inherit", fontSize: "0.78rem" }}
+                        >
+                          <option value="watching">{isAr ? "قيد المشاهدة" : "Watching"}</option>
+                          <option value="completed">{isAr ? "مكتمل" : "Completed"}</option>
+                          <option value="planned">{isAr ? "لاحقاً" : "Plan to Watch"}</option>
+                          <option value="skip">{isAr ? "تجاهل" : "Skip"}</option>
+                        </select>
+
+                        {item.proposedStatus === "watching" && item.category !== "movie" && (
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.75rem" }}>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span>{isAr ? "موسم" : "S"}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={200}
+                                value={item.season || 1}
+                                onChange={(e) => updateItem(item._key, { season: Math.max(1, Number(e.target.value) || 1) })}
+                                style={{ width: "54px", padding: "5px 6px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(0,0,0,0.3)", color: "inherit", fontSize: "0.76rem" }}
+                              />
+                            </label>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span>{isAr ? "حلقة" : "Ep"}</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={5000}
+                                value={item.episode ?? 0}
+                                onChange={(e) => updateItem(item._key, { episode: Math.max(0, Number(e.target.value) || 0) })}
+                                style={{ width: "62px", padding: "5px 6px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.16)", background: "rgba(0,0,0,0.3)", color: "inherit", fontSize: "0.76rem" }}
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Footer actions */}
+        {counts.total > 0 && (
           <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", marginTop: "14px", flexWrap: "wrap" }}>
             <button type="button" className="button button-secondary" onClick={handleDismissAll}>
-              تجاهل الكل (لا تقترحها مجدداً)
+              {isAr ? "تجاهل الكل (لا تقترحها مجدداً)" : "Skip All (Persist)"}
             </button>
-            <button type="button" className="button button-primary" disabled={selectedTotal === 0} onClick={handleApply}>
-              <Check size={15} /> تطبيق المحدد ({selectedTotal})
-            </button>
+            {mode === "triage" && (
+              <button type="button" className="button button-primary" onClick={handleTriageConfirm}>
+                <Check size={15} />
+                <span>
+                  {isAr
+                    ? `تأكيد الفرز (${activeCount} استيراد${counts.skipped ? ` · ${counts.skipped} تجاهل` : ""})`
+                    : `Confirm Triage (${activeCount} import${counts.skipped ? ` · ${counts.skipped} skip` : ""})`}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </section>

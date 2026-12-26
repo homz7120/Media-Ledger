@@ -32,10 +32,15 @@ import {
 import SettingsModal from "./SettingsModal.jsx";
 import {
   buildMediaStremioDiff,
+  clearLastStremioBatch,
+  commitStremioImportBatch,
   computeStremioDiffFingerprint,
   fetchStremioWatched,
+  loadLastStremioBatch,
+  saveLastStremioBatch,
   STREMIO_AUTH_KEY_STORAGE,
-  STREMIO_SEEN_FP_STORAGE
+  STREMIO_SEEN_FP_STORAGE,
+  undoStremioImportBatch
 } from "./stremioSync.js";
 import { t } from "./i18n.js";
 import { useCloudLedger } from "./cloudLedger.js";
@@ -637,6 +642,7 @@ function App() {
   const [syncStatus, setSyncStatus] = useState(null);
   const [tourOpen, setTourOpen] = useState(false);
   const [stremioDiff, setStremioDiff] = useState(null);
+  const [stremioLastBatch, setStremioLastBatch] = useState(() => loadLastStremioBatch());
   const [authChecked, setAuthChecked] = useState(false);
   const [cloudSupabase, setCloudSupabase] = useState(false);
   const [cloudError, setCloudError] = useState("");
@@ -714,49 +720,25 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudUser, cloudHydrated]);
 
-  const handleApplyStremio = useCallback((updates, newItems) => {
-    const now = new Date().toISOString();
+  const handleApplyStremio = useCallback((updates, newItems, options = {}) => {
+    let committedBatch = null;
     setLibrary((prev) => {
-      const next = prev.map((entry) => {
-        const u = updates.find((x) => x.libraryId === entry.id);
-        if (!u) return entry;
-        const nextEp = Number(u.proposedWatched ?? u.proposedEpisode ?? entry.currentEpisode ?? 0);
-        const nextTotal = Math.max(Number(entry.totalEpisodes || 0), Number(u.totalEpisodes || 0), nextEp);
-        return {
-          ...entry,
-          currentEpisode: nextEp,
-          totalEpisodes: nextTotal,
-          genres: Array.isArray(entry.genres) && entry.genres.length ? entry.genres : (u.genres || []),
-          watchStatus: u.proposedStatus || (nextTotal > 0 && nextEp >= nextTotal ? "completed" : entry.watchStatus),
-          updatedAt: now
-        };
+      const { nextLibrary, batch } = commitStremioImportBatch(prev, updates, newItems, {
+        mode: options.mode || "triage"
       });
-      for (const n of newItems) {
-        if (next.some((x) => x.id === n.stremioId)) continue;
-        const watchedEp = Number(n.watchedCount ?? n.currentEpisode ?? 1);
-        const totalEp = Math.max(Number(n.totalEpisodes || 0), watchedEp);
-        const autoStatus =
-          n.category === "movie" || (Number(n.totalEpisodes) > 0 && watchedEp >= Number(n.totalEpisodes))
-            ? "completed"
-            : "watching";
-        next.unshift({
-          id: n.stremioId,
-          title: n.title,
-          mediaType: n.category,
-          category: n.category,
-          genres: Array.isArray(n.genres) ? n.genres : [],
-          poster: n.poster || "",
-          watchStatus: n.proposedStatus || n.watchStatus || autoStatus,
-          currentEpisode: watchedEp,
-          totalEpisodes: totalEp,
-          userScore: 0,
-          updatedAt: now
-        });
+      committedBatch = batch;
+      if (batch.total > 0) {
+        saveLastStremioBatch(batch);
+        setStremioLastBatch(batch);
       }
-      return next;
+      return nextLibrary;
     });
-    const total = updates.length + newItems.length;
-    setToast(lang === "ar" ? `تم تطبيق ${total} تحديث من Stremio` : `Applied ${total} Stremio updates`);
+    const total = (updates?.length || 0) + (newItems?.length || 0);
+    setToast(
+      lang === "ar"
+        ? `تم تطبيق ${total} تحديث من Stremio${options.mode === "quick" ? " (إضافة سريعة)" : ""}`
+        : `Applied ${total} Stremio updates${options.mode === "quick" ? " (Quick Import)" : ""}`
+    );
     setStremioDiff((prev) => {
       if (!prev) return prev;
       const nextDiff = {
@@ -768,7 +750,26 @@ function App() {
       localStorage.setItem(STREMIO_SEEN_FP_STORAGE, fp);
       return nextDiff;
     });
+    return committedBatch;
   }, [lang, setLibrary]);
+
+  const handleUndoStremioBatch = useCallback(() => {
+    const batch = stremioLastBatch || loadLastStremioBatch();
+    if (!batch) return;
+    let reverted = 0;
+    setLibrary((prev) => {
+      const result = undoStremioImportBatch(prev, batch);
+      reverted = result.revertedCount;
+      return result.nextLibrary;
+    });
+    clearLastStremioBatch();
+    setStremioLastBatch(null);
+    setToast(
+      lang === "ar"
+        ? `تم التراجع عن آخر استيراد من Stremio (${reverted || batch.total} عمل)`
+        : `Undid last Stremio import (${reverted || batch.total} items)`
+    );
+  }, [stremioLastBatch, lang, setLibrary]);
 
   const handleImportPlatformItems = useCallback((importedItems, platformName) => {
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
@@ -2118,8 +2119,11 @@ function App() {
         <StremioCanvasModal
           library={library}
           initialDiff={stremioDiff}
+          lastBatch={stremioLastBatch}
+          lang={lang}
           onDiffUpdated={setStremioDiff}
           onApply={handleApplyStremio}
+          onUndoLastBatch={handleUndoStremioBatch}
           onClose={() => {
             if (stremioDiff) {
               localStorage.setItem(STREMIO_SEEN_FP_STORAGE, computeStremioDiffFingerprint(stremioDiff));

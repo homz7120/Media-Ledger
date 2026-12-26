@@ -102,25 +102,52 @@ export function extractStremioWatchedItems(rawLibrary) {
     const hasVideoOpened = Boolean(lastVideoId);
     const hasLastWatched = typeof state.lastWatched === "string" && Boolean(state.lastWatched.trim());
     const stateEp = Number(state.episode) > 0 ? Math.floor(Number(state.episode)) : 0;
-    const videoEp = parseEpisodeFromVideoId(lastVideoId);
+    const stateSeason = Number(state.season) > 0 ? Math.floor(Number(state.season)) : 0;
+    const { season: videoSeason, episode: videoEp } = parseSeasonEpisodeFromVideoId(lastVideoId);
+    const hasBitfieldWatched = watchedCount > 0;
+    const hasExplicitProgress = hasBitfieldWatched || timeOffset || stateEp > 0 || videoEp > 0;
+    const isAmbiguousWatched = (flagged || times || hasLastWatched) && !hasExplicitProgress;
 
     const anyWatchActivity =
       watchedCount > 0 || flagged || times || timeOffset || hasVideoOpened || hasLastWatched || stateEp > 0;
 
     if (!anyWatchActivity) continue;
 
+    const season = stateSeason || videoSeason || (type === "movie" ? 0 : 1);
+    const episode = type === "movie" ? 0 : Math.max(videoEp, stateEp, 0);
+
     if (type === "movie") {
       watchedCount = Math.max(watchedCount, 1);
     } else {
-      watchedCount = Math.max(watchedCount, videoEp, stateEp, 1);
+      watchedCount = Math.max(watchedCount, videoEp, stateEp, hasExplicitProgress ? 1 : 0);
     }
+
+    const rawGenres = Array.isArray(entry.genres)
+      ? entry.genres
+      : Array.isArray(entry.genre)
+        ? entry.genre
+        : Array.isArray(entry.meta?.genres)
+          ? entry.meta.genres
+          : [];
+    const genres = rawGenres.map((g) => String(g || "").trim()).filter(Boolean);
+    const originalLanguage = String(
+      entry.originalLanguage || entry.original_language || entry.language || entry.lang || entry.meta?.originalLanguage || ""
+    ).trim().toLowerCase();
 
     const candidate = {
       id,
       name,
       type,
       poster: typeof entry.poster === "string" && entry.poster.trim() ? entry.poster.trim() : null,
+      genres,
+      originalLanguage,
       watchedCount,
+      season,
+      episode,
+      flaggedWatched: flagged,
+      timesWatched: Number(state.timesWatched) || 0,
+      hasExplicitProgress,
+      isAmbiguousWatched,
       lastWatched: hasLastWatched ? state.lastWatched : null,
       lastVideoId
     };
@@ -132,11 +159,20 @@ export function extractStremioWatchedItems(rawLibrary) {
     } else {
       const existingTs = existing.lastWatched ? Date.parse(existing.lastWatched) || 0 : 0;
       const candTs = candidate.lastWatched ? Date.parse(candidate.lastWatched) || 0 : 0;
+      const mergedHasProgress = Boolean(existing.hasExplicitProgress || candidate.hasExplicitProgress);
       byTitle.set(key, {
         ...existing,
         type: existing.type === "anime" || candidate.type === "anime" ? "anime" : existing.type,
         poster: existing.poster || candidate.poster,
+        genres: existing.genres?.length ? existing.genres : candidate.genres,
+        originalLanguage: existing.originalLanguage || candidate.originalLanguage,
         watchedCount: Math.max(existing.watchedCount, candidate.watchedCount),
+        season: Math.max(existing.season || 0, candidate.season || 0),
+        episode: Math.max(existing.episode || 0, candidate.episode || 0),
+        flaggedWatched: Boolean(existing.flaggedWatched || candidate.flaggedWatched),
+        timesWatched: Math.max(existing.timesWatched || 0, candidate.timesWatched || 0),
+        hasExplicitProgress: mergedHasProgress,
+        isAmbiguousWatched: !mergedHasProgress && Boolean(existing.isAmbiguousWatched || candidate.isAmbiguousWatched),
         lastWatched: candTs > existingTs ? candidate.lastWatched : existing.lastWatched,
         lastVideoId: candTs > existingTs ? candidate.lastVideoId : existing.lastVideoId
       });
