@@ -127,6 +127,7 @@ export function toCompactLibrarySnapshot(library?: MediaEntry[]): MediaEntry[] |
 export interface FetchStremioWatchedOptions {
   library?: MediaEntry[];
   ignored?: StremioIgnoredState;
+  completionThreshold?: number;
 }
 
 export interface FetchStremioWatchedResult {
@@ -145,7 +146,10 @@ export async function fetchStremioWatched(
   const ignored = options.ignored;
   const extraPayload = {
     ...(existingLibrary !== undefined ? { existingLibrary } : {}),
-    ...(ignored !== undefined ? { ignored } : {})
+    ...(ignored !== undefined ? { ignored } : {}),
+    ...(options.completionThreshold !== undefined && Number.isFinite(options.completionThreshold)
+      ? { completionThreshold: options.completionThreshold }
+      : {})
   };
 
   try {
@@ -234,7 +238,15 @@ export function buildStremioStateSignature(item: object | null | undefined): str
   const cs = Math.max(0, Number(rec.completedSeasons || 0) || 0);
   const ts = Math.max(0, Number(rec.totalReleasedSeasons || 0) || 0);
   const st = String(rec.proposedStatus || "").trim();
-  return `${id}|w:${watched}|s:${season}|e:${episode}|f:${flagged}|t:${times}|lw:${lastWatched}|v:${lastVideoId}|cs:${cs}|ts:${ts}|st:${st}`;
+  const ipEp = Math.max(0, Number(rec.inProgressEpisode || 0) || 0);
+  const ipPct = Math.max(0, Number(rec.inProgressPercent || 0) || 0);
+  const isLibOnly = rec.addedToLibraryOnly === true;
+  let sig = `${id}|w:${watched}|s:${season}|e:${episode}|f:${flagged}|t:${times}|lw:${lastWatched}|v:${lastVideoId}|cs:${cs}|ts:${ts}|st:${st}`;
+  if (ipEp > 0 || isLibOnly) {
+    if (ipEp > 0) sig += `|ip:${ipEp}:${ipPct}`;
+    if (isLibOnly) sig += "|lib:1";
+  }
+  return sig;
 }
 
 export function loadStremioIgnored(): StremioIgnoredState {
@@ -345,6 +357,13 @@ export function autoGuessMediaType(item: CandidateLike | null | undefined): Auto
 
 export function isAmbiguousWatchedItem(item: CandidateLike | null | undefined): boolean {
   if (!item || typeof item !== "object") return false;
+  if (
+    item.addedToLibraryOnly === true ||
+    Number(item.inProgressEpisode || 0) > 0 ||
+    Number(item.inProgressPercent || 0) > 0
+  ) {
+    return false;
+  }
   if (item.isAmbiguousWatched === true || item.isAmbiguous === true) return true;
   if (item.hasExplicitProgress === false) return true;
   const hasEpisodeProgress =
@@ -379,7 +398,11 @@ export function buildMediaStremioDiff(
     const isAmbiguous = isAmbiguousWatchedItem(st);
     const watchedCount = Math.max(0, Number(st.watchedCount) || 0);
     const isExplicitPlatformItem = Boolean(st.sourcePlatform);
-    if (watchedCount <= 0 && !isAmbiguous && !isExplicitPlatformItem) continue;
+    const hasSmartState =
+      st.addedToLibraryOnly === true ||
+      Number(st.inProgressEpisode || 0) > 0 ||
+      Number(st.inProgressPercent || 0) > 0;
+    if (watchedCount <= 0 && !isAmbiguous && !isExplicitPlatformItem && !hasSmartState) continue;
 
     const stateSignature = buildStremioStateSignature(st);
     const stId = String(st.id || "");
@@ -538,6 +561,12 @@ export function buildMediaStremioDiff(
           ...(st.airingStatus || match.airingStatus
             ? { airingStatus: String(st.airingStatus || match.airingStatus) }
             : {}),
+          ...(st.completionPercent !== undefined ? { completionPercent: st.completionPercent } : {}),
+          ...(Number(st.inProgressEpisode || 0) > 0 ? { inProgressEpisode: Number(st.inProgressEpisode) } : {}),
+          ...(st.inProgressPercent !== undefined ? { inProgressPercent: st.inProgressPercent } : {}),
+          ...(st.addedToLibraryOnly ? { addedToLibraryOnly: true } : {}),
+          ...(st.currentEpisodeCompleted ? { currentEpisodeCompleted: true } : {}),
+          ...(st.watchStatusHint ? { watchStatusHint: st.watchStatusHint } : {}),
           lastWatched: st.lastWatched || null,
           sourcePlatform: String(st.sourcePlatform || ""),
           matchedBy: dup?.matchedBy || "id",
@@ -559,14 +588,30 @@ export function buildMediaStremioDiff(
       const category = guessed.category;
       const isMovie = category === "movie";
       const totalEpisodes = isMovie ? 1 : Math.max(0, Number(st.totalEpisodes) || 0);
-      const effectiveWatched = isMovie ? 1 : (hasEpisodeProgress ? (episode || watchedCount) : 0);
+      const isMovieNotCompleted =
+        isMovie &&
+        (st.addedToLibraryOnly === true ||
+          st.watchStatusHint === "planned" ||
+          st.watchStatusHint === "watching");
+      const effectiveWatched = isMovie
+        ? (isMovieNotCompleted ? 0 : 1)
+        : (hasEpisodeProgress ? (episode || watchedCount) : 0);
       const baseStatus = st.proposedStatus
         ? String(st.proposedStatus)
-        : isMovie || (totalEpisodes > 0 && effectiveWatched >= totalEpisodes && incomingReleasedSeasons <= 1)
-          ? "completed"
-          : isAmbiguous
-            ? "planned"
-            : "watching";
+        : st.watchStatusHint
+          ? String(st.watchStatusHint)
+          : isMovie || (totalEpisodes > 0 && effectiveWatched >= totalEpisodes && incomingReleasedSeasons <= 1)
+            ? "completed"
+            : isAmbiguous
+              ? "planned"
+              : "watching";
+      const singleEpisodeReview = Boolean(
+        !isMovie &&
+        effectiveWatched === 1 &&
+        season <= 1 &&
+        !st.addedToLibraryOnly &&
+        baseStatus === "watching"
+      );
 
       const stagedItem: StagedNewItem = enforceSeasonAwareStatus({
         stremioId: stId,
@@ -604,13 +649,25 @@ export function buildMediaStremioDiff(
         ...(st.malScore !== undefined && st.malScore !== null ? { malScore: st.malScore } : {}),
         ...(st.overview ? { overview: String(st.overview) } : {}),
         ...(st.airingStatus ? { airingStatus: String(st.airingStatus) } : {}),
+        ...(st.completionPercent !== undefined ? { completionPercent: st.completionPercent } : {}),
+        ...(Number(st.inProgressEpisode || 0) > 0 ? { inProgressEpisode: Number(st.inProgressEpisode) } : {}),
+        ...(st.inProgressPercent !== undefined ? { inProgressPercent: st.inProgressPercent } : {}),
+        ...(st.addedToLibraryOnly ? { addedToLibraryOnly: true } : {}),
+        ...(st.currentEpisodeCompleted ? { currentEpisodeCompleted: true } : {}),
+        ...(st.watchStatusHint ? { watchStatusHint: st.watchStatusHint } : {}),
+        ...(singleEpisodeReview ? { singleEpisodeReview: true } : {}),
         lastWatched: st.lastWatched || null,
         sourcePlatform: String(st.sourcePlatform || ""),
         stateSignature
       });
       const seasonEval = evaluateSeasonCompletion(stagedItem, "en");
       stagedItem.needsReview = Boolean(
-        isAmbiguous || guessed.autoGuessed || !hasEpisodeProgress || seasonEval.isPartiallyCompleted
+        isAmbiguous ||
+        guessed.autoGuessed ||
+        (!hasEpisodeProgress && !st.addedToLibraryOnly) ||
+        singleEpisodeReview ||
+        Number(st.inProgressEpisode || 0) > 0 ||
+        seasonEval.isPartiallyCompleted
       );
       newItems.push(stagedItem);
     }
@@ -655,6 +712,14 @@ export function applyBatchTriageAction<T extends StagedItem>(
       next.proposedStatus = patch.proposedStatus;
       if (patch.proposedStatus === "planned" || patch.proposedStatus === "watching") {
         next.remainingSeasonsStatus = patch.proposedStatus;
+      }
+      if (patch.proposedStatus === "planned" && patch.resetProgress === true) {
+        next.episode = 0;
+        next.watchedCount = 0;
+        next.completedSeasonNumbers = [];
+        next.completedSeasons = 0;
+        next.isAmbiguous = false;
+        next.singleEpisodeReview = false;
       }
     }
     return enforceSeasonAwareStatus(next) as T;
@@ -723,6 +788,10 @@ export function commitStremioImportBatch(
 
   for (const n of activeNew) {
     const category = String(n.category || n.mediaType || "tv");
+    const isMovie = category === "movie";
+    const resolvedNewStatus = String(
+      n.proposedStatus || n.watchStatus || (isMovie ? "completed" : "watching")
+    );
     const candidate = withExternalIds({
       ...n,
       id: String(n.stremioId || n.id || ""),
@@ -730,11 +799,11 @@ export function commitStremioImportBatch(
       mediaType: category,
       category,
       year: String(n.year || extractReleaseYear(n) || ""),
-      currentSeason: category === "movie" ? 0 : Math.max(1, Number(n.season || n.currentSeason || 1)),
-      currentEpisode: category === "movie"
-        ? 1
+      currentSeason: isMovie ? 0 : Math.max(1, Number(n.season || n.currentSeason || 1)),
+      currentEpisode: isMovie
+        ? (resolvedNewStatus === "completed" ? 1 : 0)
         : Math.max(0, Number(n.episode ?? n.watchedCount ?? n.currentEpisode ?? 0)),
-      watchStatus: String(n.proposedStatus || n.watchStatus || (category === "movie" ? "completed" : "watching"))
+      watchStatus: resolvedNewStatus
     });
 
     const dup = findCrossSourceDuplicate(next, candidate);
@@ -745,8 +814,9 @@ export function commitStremioImportBatch(
       continue;
     }
 
-    const isMovie = category === "movie";
-    const watchedEp = isMovie ? 1 : Math.max(0, Number(candidate.currentEpisode || 0));
+    const watchedEp = isMovie
+      ? (resolvedNewStatus === "completed" ? 1 : 0)
+      : Math.max(0, Number(candidate.currentEpisode || 0));
     const totalEp = isMovie ? 1 : Math.max(Number(n.totalEpisodes || 0), watchedEp);
     const season = isMovie ? 0 : Math.max(1, Number(candidate.currentSeason || 1));
     const autoStatus =

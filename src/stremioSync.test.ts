@@ -309,3 +309,88 @@ test("commitStremioImportBatch tags batchId and undoStremioImportBatch cleanly r
   assert.equal(revertedLibrary[0].currentEpisode, 3);
   assert.equal(revertedLibrary[0].userScore, 9);
 });
+
+test("library-only items stage as planned, below-threshold movies keep currentEpisode 0, and resetProgress clears 1-ep items", () => {
+  const diff = buildMediaStremioDiff(
+    [
+      {
+        id: "tt-lib-only",
+        name: "In Library Only",
+        type: "series",
+        watchedCount: 0,
+        season: 1,
+        episode: 0,
+        hasExplicitProgress: false,
+        isAmbiguousWatched: false,
+        addedToLibraryOnly: true,
+        watchStatusHint: "planned"
+      },
+      {
+        id: "tt-movie-half",
+        name: "Paused Movie",
+        type: "movie",
+        watchedCount: 0,
+        season: 0,
+        episode: 0,
+        hasExplicitProgress: true,
+        isAmbiguousWatched: false,
+        inProgressPercent: 50,
+        completionPercent: 50,
+        currentEpisodeCompleted: false,
+        watchStatusHint: "watching"
+      },
+      {
+        id: "tt-single-ep",
+        name: "Maybe Just Testing",
+        type: "series",
+        watchedCount: 1,
+        season: 1,
+        episode: 1,
+        hasExplicitProgress: true,
+        isAmbiguousWatched: false
+      }
+    ],
+    [],
+    { newIds: [], updatesById: {}, stateById: {} }
+  );
+
+  const libItem = diff.newItems.find((i) => i.stremioId === "tt-lib-only");
+  assert.ok(libItem);
+  assert.equal(libItem.proposedStatus, "planned");
+  assert.equal(libItem.episode, 0);
+  assert.equal(libItem.isAmbiguous, false);
+
+  const halfMovie = diff.newItems.find((i) => i.stremioId === "tt-movie-half");
+  assert.ok(halfMovie);
+  assert.equal(halfMovie.proposedStatus, "watching");
+  assert.equal(halfMovie.watchedCount, 0);
+
+  const singleEp = diff.newItems.find((i) => i.stremioId === "tt-single-ep");
+  assert.ok(singleEp);
+  assert.equal(singleEp.singleEpisodeReview, true);
+
+  const resetQueue = applyBatchTriageAction(diff.newItems, new Set(["tt-single-ep"]), {
+    proposedStatus: "planned",
+    resetProgress: true
+  });
+  const resetSingle = resetQueue.find((i) => i.stremioId === "tt-single-ep");
+  assert.ok(resetSingle);
+  assert.equal(resetSingle.proposedStatus, "planned");
+  assert.equal(resetSingle.episode, 0);
+  assert.equal(resetSingle.watchedCount, 0);
+  assert.equal(resetSingle.singleEpisodeReview, false);
+
+  const { nextLibrary } = commitStremioImportBatch([], [], resetQueue, {
+    batchId: "batch-smart-1",
+    mode: "triage"
+  });
+  const committedMovie = nextLibrary.find((x) => x.id === "tt-movie-half");
+  assert.ok(committedMovie);
+  assert.equal(committedMovie.watchStatus, "watching");
+  assert.equal(committedMovie.currentEpisode, 0);
+  const committedLib = nextLibrary.find((x) => x.id === "tt-lib-only");
+  assert.ok(committedLib);
+  assert.equal(committedLib.watchStatus, "planned");
+  assert.equal(committedLib.currentEpisode, 0);
+});
+

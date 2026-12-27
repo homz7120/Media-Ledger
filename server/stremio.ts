@@ -1,5 +1,5 @@
 import zlib from "node:zlib";
-import type { RatingSource, SeasonSource } from "../src/types.ts";
+import type { RatingSource, SeasonSource, WatchStatus } from "../src/types.ts";
 import {
   animeCheckCache,
   clearAnimeCheckCache,
@@ -10,6 +10,21 @@ import {
 export { animeCheckCache, clearAnimeCheckCache, runStremioEnrichmentPipeline };
 
 const STREMIO_API_BASE = "https://api.strem.io/api";
+
+export const DEFAULT_COMPLETION_THRESHOLD = 0.85;
+
+/**
+ * Normalize a user watch-completion threshold (ratio 0.5..0.99 or percent 50..99)
+ * into a ratio in [0.5, 0.99]. Defaults to 0.85 (85%).
+ */
+export function normalizeCompletionThreshold(input?: number): number {
+  const num = Number(input);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_COMPLETION_THRESHOLD;
+  const ratio = num > 1 ? num / 100 : num;
+  if (ratio < 0.5) return 0.5;
+  if (ratio > 0.99) return 0.99;
+  return Number(ratio.toFixed(4));
+}
 
 export interface StremioWatchedItem {
   id: string;
@@ -46,6 +61,12 @@ export interface StremioWatchedItem {
   malScore?: number | null;
   overview?: string;
   enrichmentSources?: string[];
+  completionPercent?: number | null;
+  inProgressEpisode?: number;
+  inProgressPercent?: number | null;
+  addedToLibraryOnly?: boolean;
+  currentEpisodeCompleted?: boolean;
+  watchStatusHint?: WatchStatus | "";
 }
 
 function countSetBits(buf: Buffer): number {
@@ -123,12 +144,21 @@ function dedupeKey(name: unknown): string {
     .trim();
 }
 
+export interface ExtractStremioOptions {
+  completionThreshold?: number;
+}
+
 /**
  * استخراج كل الأعمال التي فتحها أو شاهدها المستخدم (أفلام، مسلسلات، أنمي) من Stremio،
- * حتى لو لم يُضفها للمكتبة (temp/removed) أو شاهد جزءاً فقط من الحلقة بدون علامة صح.
+ * بما فيها المضافة للمكتبة بدون مشاهدة (لاحقاً)، مع تطبيق عتبة إكمال الحلقة/الفيلم (افتراضياً 85%).
  */
-export function extractStremioWatchedItems(rawLibrary: unknown): StremioWatchedItem[] {
+export function extractStremioWatchedItems(
+  rawLibrary: unknown,
+  options: ExtractStremioOptions = {}
+): StremioWatchedItem[] {
   if (!Array.isArray(rawLibrary)) return [];
+  const threshold = normalizeCompletionThreshold(options.completionThreshold);
+  const thresholdPct = Math.round(threshold * 100);
   const byTitle = new Map<string, StremioWatchedItem>();
 
   for (const rawEntry of rawLibrary) {
@@ -144,39 +174,121 @@ export function extractStremioWatchedItems(rawLibrary: unknown): StremioWatchedI
       ? (entry.state as Record<string, unknown>)
       : {};
 
-    let watchedCount = 0;
+    let bitfieldCount = 0;
     let lastVideoId = typeof state.video_id === "string" && state.video_id.trim() ? state.video_id.trim() : null;
 
     if (typeof state.watched === "string" && state.watched.trim()) {
       const parsed = parseStremioWatchedBitfield(state.watched);
-      watchedCount = parsed.watchedCount;
+      bitfieldCount = parsed.watchedCount;
       if (parsed.lastVideoId) lastVideoId = parsed.lastVideoId;
     }
 
     const flagged = Number(state.flaggedWatched) > 0 || state.flaggedWatched === true;
     const times = Number(state.timesWatched) > 0;
-    const timeOffset = Number(state.timeOffset) > 0;
+    const rawTimeOffset = Math.max(0, Number(state.timeOffset) || 0);
+    const rawDuration = Math.max(0, Number(state.duration) || 0);
+    const timeOffset = rawTimeOffset > 0;
+    const completionPercent =
+      rawDuration > 0 && rawTimeOffset > 0
+        ? Math.min(100, Math.round((rawTimeOffset / rawDuration) * 100))
+        : null;
+    const inStremioLibrary = entry.removed !== true && entry.temp !== true;
+
     const hasVideoOpened = Boolean(lastVideoId);
     const hasLastWatched = typeof state.lastWatched === "string" && Boolean(state.lastWatched.trim());
     const stateEp = Number(state.episode) > 0 ? Math.floor(Number(state.episode)) : 0;
     const stateSeason = Number(state.season) > 0 ? Math.floor(Number(state.season)) : 0;
     const { season: videoSeason, episode: videoEp } = parseSeasonEpisodeFromVideoId(lastVideoId);
-    const hasBitfieldWatched = watchedCount > 0;
-    const hasExplicitProgress = hasBitfieldWatched || timeOffset || stateEp > 0 || videoEp > 0;
-    const isAmbiguousWatched = (flagged || times || hasLastWatched) && !hasExplicitProgress;
+    const hasBitfieldWatched = bitfieldCount > 0;
+    let hasExplicitProgress = hasBitfieldWatched || timeOffset || stateEp > 0 || videoEp > 0;
+    let isAmbiguousWatched = (flagged || times || hasLastWatched) && !hasExplicitProgress;
 
     const anyWatchActivity =
-      watchedCount > 0 || flagged || times || timeOffset || hasVideoOpened || hasLastWatched || stateEp > 0;
+      bitfieldCount > 0 || flagged || times || timeOffset || hasVideoOpened || hasLastWatched || stateEp > 0;
 
-    if (!anyWatchActivity) continue;
+    let season = stateSeason || videoSeason || (type === "movie" ? 0 : 1);
+    let episode = type === "movie" ? 0 : Math.max(videoEp, stateEp, 0);
+    let watchedCount = bitfieldCount;
+    let addedToLibraryOnly = false;
+    let currentEpisodeCompleted = false;
+    let inProgressEpisode = 0;
+    let inProgressPercent: number | null = null;
+    let watchStatusHint: WatchStatus | "" = "";
 
-    const season = stateSeason || videoSeason || (type === "movie" ? 0 : 1);
-    const episode = type === "movie" ? 0 : Math.max(videoEp, stateEp, 0);
-
-    if (type === "movie") {
-      watchedCount = Math.max(watchedCount, 1);
+    if (!anyWatchActivity) {
+      if (!inStremioLibrary) continue;
+      addedToLibraryOnly = true;
+      watchedCount = 0;
+      season = type === "movie" ? 0 : 1;
+      episode = 0;
+      hasExplicitProgress = false;
+      isAmbiguousWatched = false;
+      watchStatusHint = "planned";
+    } else if (type === "movie") {
+      season = 0;
+      episode = 0;
+      if (flagged || times || hasBitfieldWatched) {
+        watchedCount = Math.max(bitfieldCount, 1);
+        currentEpisodeCompleted = true;
+        watchStatusHint = "completed";
+      } else if (completionPercent !== null) {
+        if (completionPercent >= thresholdPct) {
+          watchedCount = 1;
+          currentEpisodeCompleted = true;
+          watchStatusHint = "completed";
+          hasExplicitProgress = true;
+          isAmbiguousWatched = false;
+          inProgressPercent = null;
+        } else if (completionPercent >= 10) {
+          watchedCount = 0;
+          currentEpisodeCompleted = false;
+          watchStatusHint = "watching";
+          hasExplicitProgress = true;
+          isAmbiguousWatched = false;
+          inProgressPercent = completionPercent;
+        } else {
+          watchedCount = 0;
+          currentEpisodeCompleted = false;
+          watchStatusHint = "planned";
+          hasExplicitProgress = false;
+          isAmbiguousWatched = false;
+          inProgressPercent = completionPercent;
+          addedToLibraryOnly = inStremioLibrary;
+        }
+      } else {
+        watchedCount = Math.max(bitfieldCount, 1);
+      }
     } else {
-      watchedCount = Math.max(watchedCount, videoEp, stateEp, hasExplicitProgress ? 1 : 0);
+      if (completionPercent !== null && videoEp > 0) {
+        if (completionPercent >= thresholdPct) {
+          episode = Math.max(videoEp, stateEp);
+          watchedCount = Math.max(bitfieldCount, episode);
+          currentEpisodeCompleted = true;
+          inProgressEpisode = 0;
+          inProgressPercent = null;
+          watchStatusHint = "watching";
+          hasExplicitProgress = true;
+          isAmbiguousWatched = false;
+        } else {
+          const completedPriorEp = Math.max(0, videoEp - 1);
+          episode = Math.max(completedPriorEp, stateEp > 0 && stateEp < videoEp ? stateEp : 0);
+          watchedCount = Math.max(bitfieldCount, episode);
+          currentEpisodeCompleted = false;
+          inProgressEpisode = videoEp;
+          inProgressPercent = completionPercent;
+          if (watchedCount === 0 && episode === 0) {
+            watchStatusHint = completionPercent < 15 ? "planned" : "watching";
+            hasExplicitProgress = completionPercent >= 15;
+            isAmbiguousWatched = false;
+          } else {
+            watchStatusHint = "watching";
+            hasExplicitProgress = true;
+            isAmbiguousWatched = false;
+          }
+        }
+      } else {
+        watchedCount = Math.max(bitfieldCount, videoEp, stateEp, hasExplicitProgress ? 1 : 0);
+      }
     }
 
     const meta = entry.meta && typeof entry.meta === "object"
@@ -209,7 +321,13 @@ export function extractStremioWatchedItems(rawLibrary: unknown): StremioWatchedI
       hasExplicitProgress,
       isAmbiguousWatched,
       lastWatched: hasLastWatched ? (state.lastWatched as string) : null,
-      lastVideoId
+      lastVideoId,
+      ...(completionPercent !== null ? { completionPercent } : {}),
+      ...(inProgressEpisode > 0 ? { inProgressEpisode } : {}),
+      ...(inProgressPercent !== null ? { inProgressPercent } : {}),
+      ...(addedToLibraryOnly ? { addedToLibraryOnly: true } : {}),
+      ...(completionPercent !== null || currentEpisodeCompleted ? { currentEpisodeCompleted } : {}),
+      ...(watchStatusHint ? { watchStatusHint } : {})
     };
 
     const key = dedupeKey(name) || id.toLowerCase();
@@ -219,22 +337,36 @@ export function extractStremioWatchedItems(rawLibrary: unknown): StremioWatchedI
     } else {
       const existingTs = existing.lastWatched ? Date.parse(existing.lastWatched) || 0 : 0;
       const candTs = candidate.lastWatched ? Date.parse(candidate.lastWatched) || 0 : 0;
+      const newer = candTs > existingTs ? candidate : existing;
       const mergedHasProgress = Boolean(existing.hasExplicitProgress || candidate.hasExplicitProgress);
+      const mergedWatched = Math.max(existing.watchedCount, candidate.watchedCount);
+      const mergedEp = Math.max(existing.episode || 0, candidate.episode || 0);
+      const mergedLibOnly = Boolean(
+        existing.addedToLibraryOnly && candidate.addedToLibraryOnly && mergedWatched === 0 && mergedEp === 0
+      );
       byTitle.set(key, {
         ...existing,
         type: existing.type === "anime" || candidate.type === "anime" ? "anime" : existing.type,
         poster: existing.poster || candidate.poster,
         genres: existing.genres?.length ? existing.genres : candidate.genres,
         originalLanguage: existing.originalLanguage || candidate.originalLanguage,
-        watchedCount: Math.max(existing.watchedCount, candidate.watchedCount),
+        watchedCount: mergedWatched,
         season: Math.max(existing.season || 0, candidate.season || 0),
-        episode: Math.max(existing.episode || 0, candidate.episode || 0),
+        episode: mergedEp,
         flaggedWatched: Boolean(existing.flaggedWatched || candidate.flaggedWatched),
         timesWatched: Math.max(existing.timesWatched || 0, candidate.timesWatched || 0),
         hasExplicitProgress: mergedHasProgress,
-        isAmbiguousWatched: !mergedHasProgress && Boolean(existing.isAmbiguousWatched || candidate.isAmbiguousWatched),
-        lastWatched: candTs > existingTs ? candidate.lastWatched : existing.lastWatched,
-        lastVideoId: candTs > existingTs ? candidate.lastVideoId : existing.lastVideoId
+        isAmbiguousWatched: !mergedHasProgress && !mergedLibOnly && Boolean(existing.isAmbiguousWatched || candidate.isAmbiguousWatched),
+        lastWatched: newer.lastWatched,
+        lastVideoId: newer.lastVideoId,
+        ...(newer.completionPercent !== undefined ? { completionPercent: newer.completionPercent } : {}),
+        ...(newer.inProgressEpisode !== undefined ? { inProgressEpisode: newer.inProgressEpisode } : {}),
+        ...(newer.inProgressPercent !== undefined ? { inProgressPercent: newer.inProgressPercent } : {}),
+        ...(mergedLibOnly ? { addedToLibraryOnly: true } : { addedToLibraryOnly: undefined }),
+        ...(existing.currentEpisodeCompleted || candidate.currentEpisodeCompleted
+          ? { currentEpisodeCompleted: true }
+          : {}),
+        ...(newer.watchStatusHint ? { watchStatusHint: newer.watchStatusHint } : {})
       });
     }
   }
@@ -292,7 +424,10 @@ export async function loginStremio(
   return { authKey, email: result?.user?.email || email.trim() };
 }
 
-export async function fetchStremioWatchedLibrary(authKey: string): Promise<StremioWatchedItem[]> {
+export async function fetchStremioWatchedLibrary(
+  authKey: string,
+  options: ExtractStremioOptions = {}
+): Promise<StremioWatchedItem[]> {
   const result = await postStremio("datastoreGet", {
     type: "DatastoreGet",
     authKey: authKey.trim(),
@@ -300,5 +435,5 @@ export async function fetchStremioWatchedLibrary(authKey: string): Promise<Strem
     ids: [],
     all: true
   });
-  return extractStremioWatchedItems(result);
+  return extractStremioWatchedItems(result, options);
 }

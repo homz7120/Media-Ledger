@@ -2497,16 +2497,26 @@ app.post("/api/stremio/login", authLimiter, async (req: Request, res: Response) 
 
 app.post("/api/stremio/library", async (req: Request, res: Response) => {
   try {
+    const rawThreshold = req.body?.completionThreshold;
+    const completionThreshold =
+      rawThreshold !== undefined && rawThreshold !== null && rawThreshold !== ""
+        ? Number(rawThreshold)
+        : undefined;
+    const extractOpts =
+      completionThreshold !== undefined && Number.isFinite(completionThreshold)
+        ? { completionThreshold }
+        : undefined;
+
     let rawExtracted: StremioWatchedItem[];
     if (Array.isArray(req.body?.rawLibrary)) {
-      rawExtracted = extractStremioWatchedItems(req.body.rawLibrary);
+      rawExtracted = extractStremioWatchedItems(req.body.rawLibrary, extractOpts);
     } else {
       const authKey = typeof req.body?.authKey === "string" ? req.body.authKey.trim() : "";
       if (!authKey || authKey.length < 10) {
         res.status(400).json({ error: "مفتاح جلسة Stremio غير صالح." });
         return;
       }
-      rawExtracted = await fetchStremioWatchedLibrary(authKey);
+      rawExtracted = await fetchStremioWatchedLibrary(authKey, extractOpts);
     }
 
     const existingLibrary: MediaEntry[] | undefined = Array.isArray(req.body?.existingLibrary)

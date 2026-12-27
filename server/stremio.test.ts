@@ -141,3 +141,155 @@ test("POST /api/stremio/library -> buildMediaStremioDiff full Scan Now path work
   assert.equal(bb.season, 2);
   assert.equal(bb.episode, 7);
 });
+
+test("extractStremioWatchedItems classifies library-only items as planned and applies completionThreshold to episodes and movies", () => {
+  const rawLibrary = [
+    {
+      _id: "tt-lib-only",
+      name: "Planned Anime",
+      type: "series",
+      removed: false,
+      temp: false,
+      state: {}
+    },
+    {
+      _id: "tt-removed-empty",
+      name: "Removed Empty",
+      type: "series",
+      removed: true,
+      temp: false,
+      state: {}
+    },
+    {
+      _id: "tt-ep-90",
+      name: "Watched Ninety",
+      type: "series",
+      state: {
+        video_id: "tt-ep-90:1:3",
+        timeOffset: 900,
+        duration: 1000,
+        lastWatched: "2026-12-26T10:00:00.000Z"
+      }
+    },
+    {
+      _id: "tt-ep-40",
+      name: "Paused Forty",
+      type: "series",
+      state: {
+        video_id: "tt-ep-40:1:3",
+        timeOffset: 400,
+        duration: 1000,
+        lastWatched: "2026-12-26T09:00:00.000Z"
+      }
+    },
+    {
+      _id: "tt-ep1-8",
+      name: "Barely Started",
+      type: "series",
+      state: {
+        video_id: "tt-ep1-8:1:1",
+        timeOffset: 80,
+        duration: 1000,
+        lastWatched: "2026-12-26T08:00:00.000Z"
+      }
+    },
+    {
+      _id: "tt-movie-50",
+      name: "Half Movie",
+      type: "movie",
+      state: {
+        timeOffset: 500,
+        duration: 1000,
+        lastWatched: "2026-12-26T07:00:00.000Z"
+      }
+    },
+    {
+      _id: "tt-movie-88",
+      name: "Finished Movie",
+      type: "movie",
+      state: {
+        timeOffset: 880,
+        duration: 1000,
+        lastWatched: "2026-12-26T06:00:00.000Z"
+      }
+    },
+    {
+      _id: "tt-movie-5",
+      name: "Peeked Movie",
+      type: "movie",
+      state: {
+        timeOffset: 50,
+        duration: 1000,
+        lastWatched: "2026-12-26T05:00:00.000Z"
+      }
+    }
+  ];
+
+  const items = extractStremioWatchedItems(rawLibrary, { completionThreshold: 85 });
+  assert.equal(items.some((i) => i.id === "tt-removed-empty"), false);
+
+  const libOnly = items.find((i) => i.id === "tt-lib-only");
+  assert.ok(libOnly);
+  assert.equal(libOnly.addedToLibraryOnly, true);
+  assert.equal(libOnly.watchStatusHint, "planned");
+  assert.equal(libOnly.watchedCount, 0);
+  assert.equal(libOnly.isAmbiguousWatched, false);
+
+  const ep90 = items.find((i) => i.id === "tt-ep-90");
+  assert.ok(ep90);
+  assert.equal(ep90.episode, 3);
+  assert.equal(ep90.watchedCount, 3);
+  assert.equal(ep90.currentEpisodeCompleted, true);
+
+  const ep40 = items.find((i) => i.id === "tt-ep-40");
+  assert.ok(ep40);
+  assert.equal(ep40.episode, 2);
+  assert.equal(ep40.inProgressEpisode, 3);
+  assert.equal(ep40.inProgressPercent, 40);
+  assert.equal(ep40.currentEpisodeCompleted, false);
+
+  const ep1Low = items.find((i) => i.id === "tt-ep1-8");
+  assert.ok(ep1Low);
+  assert.equal(ep1Low.episode, 0);
+  assert.equal(ep1Low.watchedCount, 0);
+  assert.equal(ep1Low.watchStatusHint, "planned");
+
+  const movie50 = items.find((i) => i.id === "tt-movie-50");
+  assert.ok(movie50);
+  assert.equal(movie50.watchStatusHint, "watching");
+  assert.equal(movie50.watchedCount, 0);
+
+  const movie88 = items.find((i) => i.id === "tt-movie-88");
+  assert.ok(movie88);
+  assert.equal(movie88.watchStatusHint, "completed");
+  assert.equal(movie88.watchedCount, 1);
+
+  const movie5 = items.find((i) => i.id === "tt-movie-5");
+  assert.ok(movie5);
+  assert.equal(movie5.watchStatusHint, "planned");
+  assert.equal(movie5.watchedCount, 0);
+
+  // Custom threshold flips an 85%-watched episode between counted (80%) and uncounted (90%).
+  const borderRaw = [
+    {
+      _id: "tt-border",
+      name: "Borderline Show",
+      type: "series",
+      state: {
+        video_id: "tt-border:1:4",
+        timeOffset: 850,
+        duration: 1000,
+        lastWatched: "2026-12-26T10:00:00.000Z"
+      }
+    }
+  ];
+  const at80 = extractStremioWatchedItems(borderRaw, { completionThreshold: 80 })[0];
+  assert.equal(at80.episode, 4);
+  assert.equal(at80.currentEpisodeCompleted, true);
+
+  const at90 = extractStremioWatchedItems(borderRaw, { completionThreshold: 90 })[0];
+  assert.equal(at90.episode, 3);
+  assert.equal(at90.inProgressEpisode, 4);
+  assert.equal(at90.currentEpisodeCompleted, false);
+});
+

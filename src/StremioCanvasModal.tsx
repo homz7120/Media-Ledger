@@ -52,7 +52,9 @@ export interface StremioCanvasModalProps {
   initialDiff: StremioDiffResult | null;
   sourceLabel?: string;
   lastBatch?: ImportBatch | null;
+  completionThreshold?: number;
   lang?: Language | string;
+  onChangeThreshold?: (pct: number) => void;
   onDiffUpdated?: (diff: StremioDiffResult | null) => void;
   onApply: (updates: StagedUpdateItem[], newItems: StagedNewItem[], options: { mode: ImportMode }) => void;
   onUndoLastBatch?: () => void;
@@ -92,7 +94,9 @@ export default function StremioCanvasModal({
   initialDiff,
   sourceLabel = "",
   lastBatch = null,
+  completionThreshold = 85,
   lang = "ar",
+  onChangeThreshold,
   onDiffUpdated,
   onApply,
   onUndoLastBatch,
@@ -110,9 +114,14 @@ export default function StremioCanvasModal({
   const [queue, setQueue] = useState<HydratedQueueItem[]>(() => hydrateQueueItems(initialDiff));
   const [mode, setMode] = useState("choose"); // "choose" | "triage"
   const [searchTerm, setSearchTerm] = useState("");
-  const [filter, setFilter] = useState("all"); // "all" | "needs-review" | "partial-seasons" | "no-progress" | "updates" | "new"
+  const [filter, setFilter] = useState("all"); // "all" | "needs-review" | "partial-seasons" | "no-progress" | "library-planned" | "in-progress" | "single-ep" | "updates" | "new"
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [activeSource, setActiveSource] = useState(sourceLabel);
+  const [thresholdPct, setThresholdPct] = useState(() => Number(completionThreshold) || 85);
+
+  useEffect(() => {
+    setThresholdPct(Number(completionThreshold) || 85);
+  }, [completionThreshold]);
 
   useEffect(() => {
     setActiveSource(sourceLabel);
@@ -125,12 +134,17 @@ export default function StremioCanvasModal({
     }
   }, [initialDiff]);
 
-  const runSync = async (key: string) => {
+  const runSync = async (key: string, thresholdOverride?: number) => {
     setLoading(true);
     setError("");
     try {
       const ignored = loadStremioIgnored();
-      const { items, unchangedCount = 0 } = await fetchStremioWatched(key, { library, ignored });
+      const activeThreshold = thresholdOverride ?? thresholdPct;
+      const { items, unchangedCount = 0 } = await fetchStremioWatched(key, {
+        library,
+        ignored,
+        completionThreshold: activeThreshold
+      });
       const computed = buildMediaStremioDiff(items, library, ignored);
       computed.unchangedCount += unchangedCount;
       setActiveSource("");
@@ -142,6 +156,14 @@ export default function StremioCanvasModal({
       setError((err instanceof Error ? err.message : "") || (isAr ? "تعذر جلب مكتبة Stremio." : "Could not fetch Stremio library."));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSelectThreshold = (pct: number) => {
+    setThresholdPct(pct);
+    onChangeThreshold?.(pct);
+    if (authKey && !loading) {
+      void runSync(authKey, pct);
     }
   };
 
@@ -178,6 +200,9 @@ export default function StremioCanvasModal({
     let needsReview = 0;
     let partialSeasons = 0;
     let noProgress = 0;
+    let libraryPlanned = 0;
+    let inProgress = 0;
+    let singleEp = 0;
     let updatesCount = 0;
     let newCount = 0;
     let skipped = 0;
@@ -186,11 +211,25 @@ export default function StremioCanvasModal({
       if (sEval.isPartiallyCompleted) partialSeasons++;
       if (item.needsReview || item.isAmbiguous || item.autoGuessed || sEval.isPartiallyCompleted) needsReview++;
       if (!item.hasEpisodeProgress) noProgress++;
+      if (item.addedToLibraryOnly) libraryPlanned++;
+      if (Number(item.inProgressPercent || 0) > 0 && !item.currentEpisodeCompleted) inProgress++;
+      if (item.singleEpisodeReview) singleEp++;
       if (item._kind === "update") updatesCount++;
       else newCount++;
       if (item.proposedStatus === "skip") skipped++;
     }
-    return { total: queue.length, needsReview, partialSeasons, noProgress, updatesCount, newCount, skipped };
+    return {
+      total: queue.length,
+      needsReview,
+      partialSeasons,
+      noProgress,
+      libraryPlanned,
+      inProgress,
+      singleEp,
+      updatesCount,
+      newCount,
+      skipped
+    };
   }, [queue, lang]);
 
   const filteredQueue = useMemo(() => {
@@ -200,6 +239,9 @@ export default function StremioCanvasModal({
       if (filter === "needs-review" && !(item.needsReview || item.isAmbiguous || item.autoGuessed || sEval.isPartiallyCompleted)) return false;
       if (filter === "partial-seasons" && !sEval.isPartiallyCompleted) return false;
       if (filter === "no-progress" && item.hasEpisodeProgress) return false;
+      if (filter === "library-planned" && !item.addedToLibraryOnly) return false;
+      if (filter === "in-progress" && !(Number(item.inProgressPercent || 0) > 0 && !item.currentEpisodeCompleted)) return false;
+      if (filter === "single-ep" && !item.singleEpisodeReview) return false;
       if (filter === "updates" && item._kind !== "update") return false;
       if (filter === "new" && item._kind !== "new") return false;
       if (q) {
@@ -414,6 +456,29 @@ export default function StremioCanvasModal({
           </div>
         </div>
 
+        {/* Watch completion threshold selector */}
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "8px", padding: "8px 12px", borderRadius: "10px", background: "rgba(56,189,248,0.06)", border: "1px solid rgba(56,189,248,0.18)", fontSize: "0.76rem" }}>
+          <span style={{ opacity: 0.9 }}>
+            {isAr
+              ? "عتبة احتساب الحلقة/الفيلم كمكتمل:"
+              : "Watch completion threshold:"}
+          </span>
+          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+            {[80, 85, 90].map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                disabled={loading}
+                onClick={() => handleSelectThreshold(pct)}
+                className={thresholdPct === pct ? "button button-primary" : "button button-secondary"}
+                style={{ padding: "3px 9px", fontSize: "0.72rem", borderRadius: "99px" }}
+              >
+                {pct}%
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Stremio Login (only when not logged in and no staged queue from another source) */}
         {!authKey && counts.total === 0 && (
           <form onSubmit={handleLogin} style={{ display: "grid", gap: "10px", marginTop: "12px" }}>
@@ -568,6 +633,15 @@ export default function StremioCanvasModal({
                 ...(counts.partialSeasons > 0
                   ? [{ id: "partial-seasons", label: isAr ? `مواسم جزئية (${counts.partialSeasons})` : `Partial Seasons (${counts.partialSeasons})` }]
                   : []),
+                ...(counts.libraryPlanned > 0
+                  ? [{ id: "library-planned", label: isAr ? `في المكتبة / لاحقاً (${counts.libraryPlanned})` : `In Library · Plan (${counts.libraryPlanned})` }]
+                  : []),
+                ...(counts.inProgress > 0
+                  ? [{ id: "in-progress", label: isAr ? `متوقف داخل حلقة (${counts.inProgress})` : `Paused Mid-Ep (${counts.inProgress})` }]
+                  : []),
+                ...(counts.singleEp > 0
+                  ? [{ id: "single-ep", label: isAr ? `حلقة واحدة (${counts.singleEp})` : `1 Episode (${counts.singleEp})` }]
+                  : []),
                 { id: "no-progress", label: isAr ? `بدون تقدم حلقات (${counts.noProgress})` : `No Episode Progress (${counts.noProgress})` },
                 { id: "updates", label: isAr ? `تحديثات (${counts.updatesCount})` : `Updates (${counts.updatesCount})` },
                 { id: "new", label: isAr ? `جديد (${counts.newCount})` : `New (${counts.newCount})` }
@@ -600,6 +674,7 @@ export default function StremioCanvasModal({
                   <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "watching" })}>{isAr ? "→ قيد المشاهدة" : "→ Watching"}</button>
                   <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "completed" })}>{isAr ? "→ مكتمل" : "→ Completed"}</button>
                   <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "planned" })}>{isAr ? "→ لاحقاً" : "→ Plan"}</button>
+                  <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "planned", resetProgress: true })}>{isAr ? "→ لاحقاً (0)" : "→ Plan (0)"}</button>
                   <button type="button" className="button button-secondary" style={{ padding: "4px 8px", fontSize: "0.72rem" }} onClick={() => applyBatch({ proposedStatus: "skip" })}>{isAr ? "→ تجاهل" : "→ Skip"}</button>
                 </>
               )}
@@ -614,7 +689,7 @@ export default function StremioCanvasModal({
               ) : (
                 filteredQueue.map((item) => {
                   const isSkipped = item.proposedStatus === "skip";
-                  const isAmbiguous = item.isAmbiguous || !item.hasEpisodeProgress;
+                  const isAmbiguous = item.isAmbiguous || (!item.hasEpisodeProgress && !item.addedToLibraryOnly);
                   const seasonEval = evaluateSeasonCompletion(item, lang === "ar" ? "ar" : "en");
                   const episodic = isEpisodicMediaType(item.category);
                   const totalReleased = Math.max(0, Number(item.totalReleasedSeasons || item.seasons || 0) || 0);
@@ -672,6 +747,30 @@ export default function StremioCanvasModal({
                                 <Layers3 size={10} /> {seasonEval.badgeText}
                               </span>
                             )}
+                            {item.addedToLibraryOnly && (
+                              <span style={{ padding: "2px 8px", borderRadius: "99px", background: "rgba(56,189,248,0.2)", color: "#7dd3fc", fontWeight: 600 }}>
+                                {isAr ? "مضاف للمكتبة · لاحقاً" : "In Library · Plan to Watch"}
+                              </span>
+                            )}
+                            {Number(item.inProgressPercent || 0) > 0 && !item.currentEpisodeCompleted && (
+                              <span style={{ padding: "2px 8px", borderRadius: "99px", background: "rgba(245,158,11,0.2)", color: "#fcd34d", fontWeight: 600 }}>
+                                {item.category === "movie"
+                                  ? (isAr ? `شاهدت ${item.inProgressPercent}% من الفيلم · لم يكتمل` : `Watched ${item.inProgressPercent}% of movie · incomplete`)
+                                  : (isAr
+                                    ? `متوقف عند ح${item.inProgressEpisode || item.episode || 1} · ${item.inProgressPercent}% (لم تُحتسب مكتملة)`
+                                    : `Paused E${item.inProgressEpisode || item.episode || 1} · ${item.inProgressPercent}% (not counted)`)}
+                              </span>
+                            )}
+                            {item.currentEpisodeCompleted && Number(item.completionPercent || 0) >= thresholdPct && (
+                              <span style={{ padding: "2px 8px", borderRadius: "99px", background: "rgba(16,185,129,0.2)", color: "#6ee7b7", fontWeight: 600 }}>
+                                {isAr ? `شاهدت ${item.completionPercent}% · مكتمل` : `Watched ${item.completionPercent}% · counted`}
+                              </span>
+                            )}
+                            {item.singleEpisodeReview && (
+                              <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(167,139,250,0.2)", color: "#ddd6fe" }}>
+                                {isAr ? "حلقة واحدة — راجع إذا كانت لاحقاً" : "1 episode — confirm or move to Plan"}
+                              </span>
+                            )}
                             {isAmbiguous && (
                               <span style={{ padding: "2px 7px", borderRadius: "99px", background: "rgba(245,158,11,0.22)", color: "#fcd34d" }}>
                                 {isAr ? "بدون تقدم حلقات · يحتاج تحديد" : "No episode progress · Needs review"}
@@ -715,6 +814,26 @@ export default function StremioCanvasModal({
                           <option value="planned">{isAr ? "لاحقاً" : "Plan to Watch"}</option>
                           <option value="skip">{isAr ? "تجاهل" : "Skip"}</option>
                         </select>
+
+                        {(item.singleEpisodeReview || Number(item.inProgressPercent || 0) > 0) && (
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            style={{ padding: "4px 8px", fontSize: "0.72rem" }}
+                            onClick={() =>
+                              updateItem(item._key, {
+                                proposedStatus: "planned",
+                                remainingSeasonsStatus: "planned",
+                                episode: 0,
+                                isAmbiguous: false,
+                                singleEpisodeReview: false,
+                                ...(item._kind === "new" ? { watchedCount: 0 } : {})
+                              })
+                            }
+                          >
+                            {isAr ? "لاحقاً (0)" : "Plan (0)"}
+                          </button>
+                        )}
 
                         {item.proposedStatus === "watching" && episodic && (
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.75rem" }}>

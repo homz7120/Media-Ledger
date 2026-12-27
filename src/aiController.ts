@@ -1,11 +1,13 @@
 import { EXTENDED_CATALOG, getRecommendations, scoreSearchMatch } from "./recommendationsAndSearch.ts";
 import { buildUserTasteProfile } from "./tasteProfile.ts";
+import { auditLibrary } from "./libraryAudit.ts";
 import type {
   AIAction,
   AICommandContext,
   AICommandResult,
   CatalogMediaItem,
   HealthStatusLike,
+  Language,
   LibraryAnomaly,
   MediaEntry,
   SystemMonitorReport
@@ -48,6 +50,24 @@ export function buildSystemMonitorReport({
     }
     if (item.watchStatus === "completed" && item.mediaType !== "movie" && tot > 0 && cur < tot) {
       anomalies.push({ id: item.id, title: item.title, type: "incomplete_counter", detail: `Marked 'completed' at ${cur}/${tot}` });
+    }
+  }
+
+  const auditLang: Language = lang === "en" ? "en" : "ar";
+  const auditReport = auditLibrary(safeLib, auditLang);
+  for (const issue of auditReport.issues) {
+    if (
+      issue.type === "zero_ep_watching" ||
+      issue.type === "partial_season_completed" ||
+      issue.type === "anime_misclassified" ||
+      issue.type === "duplicate_entries"
+    ) {
+      anomalies.push({
+        id: issue.entryId,
+        title: issue.title,
+        type: issue.type,
+        detail: issue.detail
+      });
     }
   }
 

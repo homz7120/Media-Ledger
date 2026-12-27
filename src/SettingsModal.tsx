@@ -213,6 +213,30 @@ export default function SettingsModal({
             </div>
 
             <div className="settings-group" style={{ margin: 0 }}>
+              <h3><Sliders size={16} /> {isAr ? "عتبة احتساب مشاهدة الحلقة/الفيلم (Stremio)" : "Stremio Watch Completion Threshold"}</h3>
+              <p className="settings-body" style={{ marginBottom: "8px" }}>
+                {isAr
+                  ? "إذا شاهدت أقل من هذه النسبة من الحلقة أو الفيلم فلن تُحتسب كمكتملة ولن تُضاف إلى تقدمك."
+                  : "Episodes or movies watched below this percentage are not counted as watched."}
+              </p>
+              <div className="settings-button-row" style={{ flexWrap: "wrap" }}>
+                {[75, 80, 85, 90].map((pct) => {
+                  const activePct = Number(prefs.completionThreshold) || 85;
+                  return (
+                    <button
+                      key={pct}
+                      type="button"
+                      className={`button ${activePct === pct ? "button-primary" : "button-secondary"}`}
+                      onClick={() => onUpdatePrefs({ completionThreshold: pct })}
+                    >
+                      {pct}%{pct === 85 ? (isAr ? " (افتراضي)" : " (Default)") : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="settings-group" style={{ margin: 0 }}>
               <h3><EyeOff size={16} /> {isAr ? "الأعمال المخفية (غير مهتم)" : "Hidden Titles (Not Interested)"}</h3>
               <p className="settings-body">
                 {isAr

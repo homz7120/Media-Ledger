@@ -103,7 +103,13 @@
 .rec-pill{height:31px;padding:0 12px;border:1px solid #2f3342;border-radius:8px;background:#161923;color:#9fa5b5;font-size:11px;cursor:pointer;transition:.15s}
 .rec-pill:hover{border-color:#5a4d7a;color:#e8e4f5}
 .rec-pill.active{border-color:#9378de;background:#28203d;color:#e7ddff;font-weight:600}
-.rec-match-badge{position:absolute;z-index:2;top:8px;left:8px;display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:6px;background:#1d1630e0;border:1px solid #8c71d680;color:#dfd2ff;font:600 9px "DM Mono",monospace;backdrop-filter:blur(5px)}
+.rec-match-badge{position:absolute;z-index:2;top:8px;left:auto;right:auto;inset-inline-start:8px;display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:6px;background:#1d1630e0;border:1px solid #8c71d680;color:#dfd2ff;font:600 9px "DM Mono",monospace;backdrop-filter:blur(5px)}
+.media-card-art .save-button{left:auto;right:auto;inset-inline-end:8px}
+.media-card-art .card-status{left:auto;right:auto;inset-inline-end:7px}
+.card-quick-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;font-size:10px;color:#aeb4c4}
+.card-quick-ep-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:28px;height:21px;padding:0 7px;border-radius:6px;border:1px solid rgba(167,139,250,0.45);background:rgba(124,92,255,0.16);color:#ddd6fe;font-size:10px;font-weight:700;cursor:pointer;transition:.15s}
+.card-quick-ep-btn:hover{background:rgba(124,92,255,0.34);border-color:#c4b2ff;color:#fff}
+.audit-badge-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:rgba(245,158,11,0.22);border:1px solid rgba(245,158,11,0.45);color:#fcd34d;font-size:10px;font-weight:800}
 .rec-reason-caption{margin:5px 0 0;color:#9b8fd4;font-size:10px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .floating-ai-chat-fab{position:fixed;z-index:45;bottom:18px;right:22px;display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border:1px solid #967ee0;border-radius:11px;background:linear-gradient(135deg,#38295c,#1f1b33);color:#f3eeff;box-shadow:0 12px 32px #0009;font-weight:600;font-size:11px;cursor:pointer;transition:transform .15s,border-color .15s}
 .rtl-shell .floating-ai-chat-fab{right:auto;left:22px}

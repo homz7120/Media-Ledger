@@ -307,6 +307,12 @@ export interface StagingCandidate extends CanonicalExternalIds {
   overview?: string;
   airingStatus?: string | null;
   enrichmentSources?: string[];
+  completionPercent?: number | null;
+  inProgressEpisode?: number;
+  inProgressPercent?: number | null;
+  addedToLibraryOnly?: boolean;
+  currentEpisodeCompleted?: boolean;
+  watchStatusHint?: WatchStatus | "";
 }
 
 export interface StremioPipelineStats {
@@ -365,6 +371,13 @@ export interface StagedItemBase extends CanonicalExternalIds {
   malScore?: number | null;
   overview?: string;
   airingStatus?: string | null;
+  completionPercent?: number | null;
+  inProgressEpisode?: number;
+  inProgressPercent?: number | null;
+  addedToLibraryOnly?: boolean;
+  currentEpisodeCompleted?: boolean;
+  watchStatusHint?: WatchStatus | "";
+  singleEpisodeReview?: boolean;
   lastWatched: string | null;
   sourcePlatform: string;
   stateSignature: string;
@@ -398,6 +411,7 @@ export interface StremioDiffResult {
 export interface BatchTriagePatch {
   category?: "anime" | "tv" | "movie" | string;
   proposedStatus?: TriageProposedStatus | string;
+  resetProgress?: boolean;
 }
 
 export interface UpdatedEntrySnapshot {
@@ -552,7 +566,16 @@ export interface TasteScoreResult {
 export interface LibraryAnomaly {
   id: string;
   title: string;
-  type: "missing_total" | "exceeds_total" | "should_be_completed" | "incomplete_counter";
+  type:
+    | "missing_total"
+    | "exceeds_total"
+    | "should_be_completed"
+    | "incomplete_counter"
+    | "zero_ep_watching"
+    | "single_ep_review"
+    | "anime_misclassified"
+    | "partial_season_completed"
+    | "duplicate_entries";
   detail: string;
 }
 
@@ -631,6 +654,7 @@ export interface UserPreferences {
   tvMins?: number;
   animeMins?: number;
   mangaMins?: number;
+  completionThreshold?: number;
   [key: string]: unknown;
 }
 
@@ -640,6 +664,7 @@ export interface HealthResponse {
   offline?: boolean;
   version?: string;
   dbMode?: string;
+  databaseMode?: string;
   database?: {
     mode?: string;
     postgresConfigured?: boolean;

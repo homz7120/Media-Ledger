@@ -5,13 +5,14 @@ import {
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
   Play, Plus, PlusCircle, RefreshCw, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
   CirclePlay, ExternalLink, ArrowUpRight, RotateCcw, Trash2, Upload,
-  Telescope, CalendarClock, ShieldCheck, Bookmark, MonitorPlay, WandSparkles, type LucideIcon
+  Telescope, CalendarClock, ShieldCheck, Bookmark, MonitorPlay, WandSparkles, Wrench, type LucideIcon
 } from "lucide-react";
 import "./styles.css";
 import AIAssistantModal from "./AIAssistantModal.tsx";
 import AIChatDrawer from "./AIChatDrawer.tsx";
 import CloudSaveModal from "./CloudSaveModal.tsx";
 import StremioCanvasModal from "./StremioCanvasModal.tsx";
+import LibraryAuditModal from "./LibraryAuditModal.tsx";
 import PublicAuthGate, { type CloudAuthController } from "./PublicAuthGate.tsx";
 import PlatformImportModal from "./PlatformImportModal.tsx";
 import UnifiedSearchModal from "./UnifiedSearchModal.tsx";
@@ -20,6 +21,7 @@ import AnalyticsView from "./AnalyticsView.tsx";
 import YouTubeView from "./YouTubeView.tsx";
 import ReadingView from "./ReadingView.tsx";
 import MediaNewsView from "./MediaNewsView.tsx";
+import { applyLibraryFixes, auditLibrary, type LibraryAuditIssue } from "./libraryAudit.ts";
 import { publicationLabel } from "./readingSources.ts";
 import { getRatingBadge, getSecondaryRatingBadges, splitSynopsisAndSpoilers } from "./mediaDetails.ts";
 import {
@@ -185,6 +187,7 @@ interface MediaCardProps {
   libraryEntry?: MediaEntry;
   onOpen: (item: MediaEntry) => void;
   onToggleSave: (item: MediaEntry) => void;
+  onQuickProgress?: (item: MediaEntry, entry: MediaEntry) => void;
   onInterested?: (item: MediaEntry) => void;
   onNotInterested?: (item: MediaEntry) => void;
   featured?: boolean;
@@ -197,6 +200,7 @@ function MediaCard({
   libraryEntry,
   onOpen,
   onToggleSave,
+  onQuickProgress,
   onInterested,
   onNotInterested,
   featured = false,
@@ -259,11 +263,11 @@ function MediaCard({
             title={isAr ? "مهتم / غير مهتم (أو كليك يمين)" : "Interested / Not Interested"}
             style={{
               position: "absolute",
-              top: "10px",
-              insetInlineStart: "10px",
+              top: "44px",
+              insetInlineEnd: "8px",
               width: "28px",
               height: "28px",
-              borderRadius: "999px",
+              borderRadius: "8px",
               border: "1px solid rgba(255,255,255,0.22)",
               background: "rgba(10,12,20,0.78)",
               color: "#fff",
@@ -282,8 +286,8 @@ function MediaCard({
             onClick={(e) => e.stopPropagation()}
             style={{
               position: "absolute",
-              top: "42px",
-              insetInlineStart: "8px",
+              top: "76px",
+              insetInlineEnd: "8px",
               zIndex: 25,
               minWidth: "152px",
               padding: "6px",
@@ -342,6 +346,24 @@ function MediaCard({
       {libraryEntry?.watchStatus === "watching" && Number(item.episodes || libraryEntry.totalEpisodes) > 0 && (
         <div className="card-progress"><span style={{ width: `${Math.min(100, (libraryEntry.currentEpisode || 0) / Number(item.episodes || libraryEntry.totalEpisodes) * 100)}%` }} /></div>
       )}
+      {libraryEntry?.watchStatus === "watching" && onQuickProgress && libraryEntry.mediaType !== "movie" && (
+        <div className="card-quick-row">
+          <span>
+            {isAr
+              ? `ح ${libraryEntry.currentEpisode || 0}${Number(item.episodes || libraryEntry.totalEpisodes) > 0 ? ` / ${Number(item.episodes || libraryEntry.totalEpisodes)}` : ""}`
+              : `Ep ${libraryEntry.currentEpisode || 0}${Number(item.episodes || libraryEntry.totalEpisodes) > 0 ? ` / ${Number(item.episodes || libraryEntry.totalEpisodes)}` : ""}`}
+          </span>
+          <button
+            type="button"
+            className="card-quick-ep-btn"
+            aria-label={isAr ? `زيادة حلقة ${item.title}` : `Increment episode for ${item.title}`}
+            title={isAr ? "تسجيل الحلقة التالية" : "Log next episode"}
+            onClick={(e) => { e.stopPropagation(); onQuickProgress(item, libraryEntry); }}
+          >
+            +1
+          </button>
+        </div>
+      )}
     </article>
   );
 }
@@ -390,6 +412,8 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
   const [season, setSeason] = useState(Number(entry?.currentSeason || 1) || 1);
   const [currentEpisode, setCurrentEpisode] = useState<number | string>(entry?.currentEpisode || 0);
   const [watchStatus, setWatchStatus] = useState<string>(entry?.watchStatus || "planned");
+  const [mediaTypeOverride, setMediaTypeOverride] = useState<string>(entry?.mediaType || item.mediaType || "tv");
+  const [typeCorrected, setTypeCorrected] = useState<boolean>(Boolean(entry?.userCorrectedType));
   const [completedSeasonNumbers, setCompletedSeasonNumbers] = useState<number[]>(() =>
     normalizeCompletedSeasonNumbers({ ...item, ...(entry || {}) })
   );
@@ -544,13 +568,15 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
     } finally { setEpisodesLoading(false); }
   };
 
-  const isEpisodic = ["tv", "series", "anime"].includes(details.mediaType || "");
+  const effectiveMediaType = mediaTypeOverride || details.mediaType || "tv";
+  const isEpisodic = ["tv", "series", "anime"].includes(effectiveMediaType);
   const totalReleasedSeasons = isEpisodic
     ? Math.max(0, Number(details?.totalReleasedSeasons || details?.seasons || entry?.totalReleasedSeasons || entry?.seasons || 0) || 0)
     : 0;
   const detailSeasonEval = evaluateSeasonCompletion(
     {
       ...details,
+      mediaType: effectiveMediaType,
       watchStatus,
       totalReleasedSeasons,
       completedSeasonNumbers,
@@ -575,7 +601,9 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
   const saveEntry = () => {
     setSaving(true);
     const payload = enforceSeasonAwareStatus({
-      mediaType: details.mediaType,
+      mediaType: effectiveMediaType,
+      category: effectiveMediaType,
+      ...(typeCorrected ? { userCorrectedType: true } : {}),
       watchStatus,
       currentSeason: isEpisodic ? Math.max(1, Number(season) || 1) : 0,
       currentEpisode: Math.max(0, Number(currentEpisode) || 0),
@@ -593,7 +621,7 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
       ...(isReading ? { status: details.status || "unknown" } : {}),
       totalEpisodes: details.episodes || entry?.totalEpisodes || 0
     });
-    onSave(details, payload);
+    onSave({ ...details, mediaType: effectiveMediaType, category: effectiveMediaType }, payload);
     setTimeout(() => setSaving(false), 250);
   };
 
@@ -770,12 +798,48 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
             </div>
           )}
 
-          <div className="detail-section-heading"><div><p className="eyebrow">YOUR TRACKER</p><h3>Keep your place</h3></div><span className="muted-label">{entry ? "Saved in library" : "Not in library yet"}</span></div>
+          <div className="detail-section-heading"><div><p className="eyebrow">{isAr ? "متتبعك الشخصي" : "YOUR TRACKER"}</p><h3>{isAr ? "حافظ على تقدمك" : "Keep your place"}</h3></div><span className="muted-label">{entry ? (isAr ? "محفوظ في المكتبة" : "Saved in library") : (isAr ? "غير مضاف بعد" : "Not in library yet")}</span></div>
           <div className="tracker-grid">
-            <label className="field"><span>Status</span><select value={watchStatus} onChange={(e) => setWatchStatus(e.target.value)}>{statuses.map((status) => <option value={status.id} key={status.id}>{status.label}</option>)}</select></label>
-            <label className="field"><span>{isReading ? (isAr ? "الفصول المقروءة" : "Chapters read") : "Episodes watched"}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : "total ?"}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
-            <label className="field"><span>Your score</span><select value={userScore} onChange={(e) => setUserScore(Number(e.target.value))}><option value="0">Not rated</option>{Array.from({ length: 10 }, (_, i) => <option value={i + 1} key={i + 1}>{i + 1} / 10</option>)}</select></label>
+            <label className="field"><span>{isAr ? "الحالة" : "Status"}</span><select value={watchStatus} onChange={(e) => setWatchStatus(e.target.value)}>{statuses.map((status) => <option value={status.id} key={status.id}>{status.label}</option>)}</select></label>
+            <label className="field">
+              <span>{isAr ? "النوع" : "Format"}</span>
+              <select
+                value={effectiveMediaType}
+                onChange={(e) => {
+                  setMediaTypeOverride(e.target.value);
+                  setTypeCorrected(true);
+                }}
+              >
+                <option value="anime">{isAr ? "أنمي" : "Anime"}</option>
+                <option value="tv">{isAr ? "مسلسل" : "Series"}</option>
+                <option value="movie">{isAr ? "فيلم" : "Movie"}</option>
+                <option value="manga">{isAr ? "مانجا" : "Manga"}</option>
+                <option value="comic">{isAr ? "كوميكس" : "Comics"}</option>
+              </select>
+            </label>
+            <label className="field"><span>{isReading ? (isAr ? "الفصول المقروءة" : "Chapters read") : (isAr ? "الحلقات المشاهدة" : "Episodes watched")}</span><div className="stepper"><button type="button" aria-label="Decrease episode" onClick={() => setCurrentEpisode((v) => Math.max(0, Number(v) - 1))}><ChevronLeft size={15} /></button><input inputMode="numeric" type="number" min="0" max={details.episodes || 9999} value={currentEpisode} onChange={(e) => setCurrentEpisode(e.target.value)} /><span>{details.episodes ? `/ ${details.episodes}` : (isAr ? "غير محدد" : "total ?")}</span><button type="button" aria-label="Increase episode" onClick={() => setCurrentEpisode((v) => Math.min(details.episodes || 9999, Number(v) + 1))}><ChevronRight size={15} /></button></div></label>
+            <label className="field"><span>{isAr ? "تقييمك" : "Your score"}</span><select value={userScore} onChange={(e) => setUserScore(Number(e.target.value))}><option value="0">{isAr ? "بدون تقييم" : "Not rated"}</option>{Array.from({ length: 10 }, (_, i) => <option value={i + 1} key={i + 1}>{i + 1} / 10</option>)}</select></label>
           </div>
+          {isEpisodic && watchStatus === "watching" && Number(currentEpisode) <= 1 && (
+            <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "8px 10px", borderRadius: "10px", background: "rgba(56,189,248,0.08)", border: "1px solid rgba(56,189,248,0.24)", fontSize: "0.76rem" }}>
+              <span>
+                {isAr
+                  ? "هل هذا العمل مضاف للمكتبة فقط أو لم تكمل الحلقة الأولى؟"
+                  : "Was this only added to your library or stopped mid-episode 1?"}
+              </span>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ padding: "4px 10px", fontSize: "0.74rem" }}
+                onClick={() => {
+                  setWatchStatus("planned");
+                  setCurrentEpisode(0);
+                }}
+              >
+                {isAr ? "نقل إلى لاحقاً (0)" : "Move to Plan (0)"}
+              </button>
+            </div>
+          )}
           {isEpisodic && (totalReleasedSeasons > 1 || completedSeasonNumbers.length > 0) && (
             <div style={{ marginTop: "10px", padding: "10px 12px", borderRadius: "12px", background: "rgba(56,189,248,0.08)", border: "1px solid rgba(56,189,248,0.28)", display: "grid", gap: "8px" }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "6px", fontSize: "0.78rem" }}>
@@ -839,8 +903,8 @@ function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang 
             </div>
           )}
           {isReading && <div className="hub-controls"><span className={`publication-badge ${details.status || "unknown"}`}>{publicationLabel(details.status, lang)}</span><label className="field"><span>{isAr ? "موعد القراءة التالي (تحدده أنت)" : "Next reading date (your plan)"}</span><input type="date" value={plannedNextRelease} onChange={(e) => setPlannedNextRelease(e.target.value)} /></label></div>}
-          <label className="field notes-field"><span>Personal note <small>Private to this browser</small></span><textarea rows={2} maxLength={600} placeholder="Where did you leave off? Any thoughts to remember…" value={note} onChange={(e) => setNote(e.target.value)} /></label>
-          <div className="modal-actions"><button className="button button-primary" type="button" disabled={saving} onClick={saveEntry}><Check size={16} /> {entry ? "Save progress" : "Add to my library"}</button>{entry && <button className="button button-quiet danger-text" type="button" onClick={() => onRemove(details)}><Trash2 size={15} /> Remove</button>}{details.mediaType === "tv" && <button className="button button-secondary" type="button" onClick={loadEpisodes}><ListVideo size={16} /> Episode guide</button>}</div>
+          <label className="field notes-field"><span>{isAr ? "ملاحظة شخصية" : "Personal note"} <small>{isAr ? "خاصة بحسابك" : "Private to this browser"}</small></span><textarea rows={2} maxLength={600} placeholder={isAr ? "أين توقفت؟ أي ملاحظة تريد تذكرها..." : "Where did you leave off? Any thoughts to remember…"} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+          <div className="modal-actions"><button className="button button-primary" type="button" disabled={saving} onClick={saveEntry}><Check size={16} /> {entry ? (isAr ? "حفظ التقدم" : "Save progress") : (isAr ? "أضف لمكتبتي" : "Add to my library")}</button>{entry && <button className="button button-quiet danger-text" type="button" onClick={() => onRemove(details)}><Trash2 size={15} /> {isAr ? "حذف" : "Remove"}</button>}{effectiveMediaType === "tv" && <button className="button button-secondary" type="button" onClick={loadEpisodes}><ListVideo size={16} /> {isAr ? "دليل الحلقات" : "Episode guide"}</button>}</div>
           {showEpisodes && <div className="episodes-panel">
             <div className="episodes-panel-head"><div><p className="eyebrow">EPISODE GUIDE</p><h3>Episodes & air dates</h3></div><button className="icon-button" type="button" onClick={() => setShowEpisodes(false)} aria-label="Hide episode guide"><X size={16} /></button></div>
             {details.provider === "tmdb" && <label className="field season-select"><span>Season</span><select value={season} onChange={(e) => { setSeason(Number(e.target.value)); setEpisodes([]); }}><option value="1">Season 1</option>{Array.from({ length: Math.max(1, Number(details.seasons || 1)) - 1 }, (_, i) => <option key={i + 2} value={i + 2}>Season {i + 2}</option>)}</select><button className="button button-secondary" type="button" onClick={loadEpisodes}>Load season</button></label>}
@@ -887,6 +951,8 @@ function App() {
   const [importInfo, setImportInfo] = useState("");
   const [cloudOpen, setCloudOpen] = useState(false);
   const [stremioOpen, setStremioOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [lastAuditPrevLibrary, setLastAuditPrevLibrary] = useState<MediaEntry[] | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [unifiedSearchOpen, setUnifiedSearchOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -956,7 +1022,9 @@ function App() {
     if (!key) return;
     let cancelled = false;
     const ignored = loadStremioIgnored();
-    fetchStremioWatched(key, { library, ignored })
+    const savedThreshold =
+      Number(safeJson<UserPreferences>(localStorage.getItem("media-ledger-prefs-v1"), {}).completionThreshold) || 85;
+    fetchStremioWatched(key, { library, ignored, completionThreshold: savedThreshold })
       .then(({ items: stremioItems, unchangedCount = 0 }) => {
         if (cancelled) return;
         const computed = buildMediaStremioDiff(stremioItems, library, ignored);
@@ -1067,7 +1135,8 @@ function App() {
       movieMins: 118,
       tvMins: 45,
       animeMins: 24,
-      mangaMins: 7
+      mangaMins: 7,
+      completionThreshold: 85
     })
   );
   const [notInterestedIds, setNotInterestedIds] = useState<string[]>(() =>
@@ -1077,6 +1146,62 @@ function App() {
   const [liveRecs, setLiveRecs] = useState<Array<CatalogMediaItem & { recKind?: string }>>([]);
   const [personalPremieres, setPersonalPremieres] = useState<ScheduleItem[]>([]);
   const [upcomingMode, setUpcomingMode] = useState("watching");
+
+  const libraryAudit = useMemo(() => auditLibrary(library, lang), [library, lang]);
+
+  const handleApplySafeAuditFixes = useCallback(() => {
+    const result = applyLibraryFixes(library, "safe", { lang });
+    if (result.appliedCount === 0) return;
+    setLastAuditPrevLibrary(result.prevLibrary);
+    setLibrary(result.nextLibrary);
+    setToast(
+      lang === "ar"
+        ? `تم تصحيح ${result.appliedCount} مشكلة آمنة في المكتبة تلقائياً`
+        : `Auto-fixed ${result.appliedCount} safe library issues`
+    );
+  }, [library, lang, setLibrary]);
+
+  const handleApplySingleAuditFix = useCallback((issue: LibraryAuditIssue) => {
+    const result = applyLibraryFixes(library, [issue.id], { lang });
+    if (result.appliedCount === 0) return;
+    setLastAuditPrevLibrary(result.prevLibrary);
+    setLibrary(result.nextLibrary);
+    setToast(
+      lang === "ar"
+        ? `تم تصحيح «${issue.title}» (${issue.fixLabel})`
+        : `Fixed "${issue.title}" (${issue.fixLabel})`
+    );
+  }, [library, lang, setLibrary]);
+
+  const handleUndoAuditFix = useCallback(() => {
+    if (!lastAuditPrevLibrary) return;
+    setLibrary(lastAuditPrevLibrary);
+    setLastAuditPrevLibrary(null);
+    setToast(lang === "ar" ? "تم التراجع عن آخر تصحيح للمكتبة" : "Reverted last audit fixes");
+  }, [lastAuditPrevLibrary, lang, setLibrary]);
+
+  const handleQuickProgress = useCallback((item: MediaEntry, entry: MediaEntry) => {
+    const total = Math.max(0, Number(item.episodes || entry.totalEpisodes || entry.episodes || 0) || 0);
+    const nextEp = Math.max(0, Number(entry.currentEpisode || 0) || 0) + 1;
+    const clampedEp = total > 0 ? Math.min(total, nextEp) : nextEp;
+    const nextRawStatus = total > 0 && clampedEp >= total ? "completed" : "watching";
+    const enforced = enforceSeasonAwareStatus({
+      ...entry,
+      watchStatus: nextRawStatus,
+      currentEpisode: clampedEp,
+      totalEpisodes: total || entry.totalEpisodes,
+      updatedAt: new Date().toISOString()
+    });
+    setLibrary((curr) =>
+      curr.map((x) => (x.id === entry.id ? { ...x, ...enforced } : x))
+    );
+    const finished = enforced.watchStatus === "completed";
+    setToast(
+      lang === "ar"
+        ? (finished ? `مبروك! اكتمل «${item.title}»` : `«${item.title}» ← الحلقة ${clampedEp}${total ? ` / ${total}` : ""}`)
+        : (finished ? `Completed "${item.title}"!` : `"${item.title}" → Ep ${clampedEp}${total ? ` / ${total}` : ""}`)
+    );
+  }, [lang, setLibrary]);
 
   const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
     setPrefs((prev) => {
@@ -1519,20 +1644,13 @@ function App() {
         });
         logs.push(`${item.title} → ${vals.watchStatus || "updated"} (Ep ${vals.currentEpisode ?? 0})`);
       } else if (action.type === "AUTO_FIX_LIBRARY") {
-        setLibrary((curr) =>
-          curr.map((entry) => {
-            const catalogMatch = DEMO_ITEMS.find((d) => d.id === entry.id || d.title === entry.title);
-            const total = Number(entry.totalEpisodes || entry.episodes || catalogMatch?.episodes || (entry.mediaType === "movie" ? 1 : 12));
-            const watched = Math.min(total, Math.max(0, Number(entry.currentEpisode || 0)));
-            const status =
-              entry.watchStatus === "watching" && total > 0 && watched >= total
-                ? "completed"
-                : entry.watchStatus === "completed" && total > 0 && watched < total
-                ? "watching"
-                : entry.watchStatus;
-            return { ...entry, totalEpisodes: total, currentEpisode: watched, watchStatus: status, updatedAt: new Date().toISOString() };
-          })
-        );
+        setLibrary((curr) => {
+          const result = applyLibraryFixes(curr, "safe", { lang });
+          if (result.appliedCount > 0) {
+            setLastAuditPrevLibrary(result.prevLibrary);
+          }
+          return result.nextLibrary;
+        });
         logs.push(lang === "ar" ? "تم إصلاح عدادات وحالات المكتبة تلقائياً" : "Auto-fixed library counters & statuses");
       }
     }
@@ -1721,6 +1839,7 @@ function App() {
             libraryEntry={getLibraryEntry(item)}
             onOpen={setSelected}
             onToggleSave={quickAdd}
+            onQuickProgress={handleQuickProgress}
             onInterested={quickAdd}
             onNotInterested={isLibraryGrid ? undefined : handleMarkNotInterested}
             featured={featured}
@@ -2180,6 +2299,11 @@ function App() {
             <div className="page-heading-block">
               <div><p className="eyebrow"><Bookmark size={13} /> {t(lang, "libraryEyebrow")}</p><h1>{t(lang, "libraryTitle")}<span>.</span></h1><p className="welcome-sub">{t(lang, "librarySub")}</p></div>
               <div className="library-header-actions">
+                <button className="button button-secondary" type="button" onClick={() => setAuditOpen(true)}>
+                  <Wrench size={15} />
+                  <span>{lang === "ar" ? "تصحيح المكتبة" : "Smart Audit"}</span>
+                  {libraryAudit.totalIssues > 0 && <span className="audit-badge-count">{libraryAudit.totalIssues}</span>}
+                </button>
                 <button className="button button-secondary" type="button" onClick={() => setAssistantOpen(true)}><Sparkles size={15} /> {t(lang, "processWithAI")}</button>
                 <button className="button button-secondary" type="button" onClick={exportLibrary}><Download size={15} /> {t(lang, "exportBtn")}</button>
                 <button className="button button-primary" type="button" onClick={() => setUnifiedSearchOpen(true)}><Plus size={16} /> {t(lang, "addTitleBtn")}</button>
@@ -2380,7 +2504,9 @@ function App() {
           initialDiff={stremioDiff}
           sourceLabel={stagingSourceLabel}
           lastBatch={stremioLastBatch}
+          completionThreshold={Number(prefs.completionThreshold) || 85}
           lang={lang}
+          onChangeThreshold={(pct) => updatePrefs({ completionThreshold: pct })}
           onDiffUpdated={setStremioDiff}
           onApply={handleApplyStremio}
           onUndoLastBatch={handleUndoStremioBatch}
@@ -2391,6 +2517,21 @@ function App() {
             }
             setStremioOpen(false);
           }}
+        />
+      )}
+      {auditOpen && (
+        <LibraryAuditModal
+          report={libraryAudit}
+          lang={lang}
+          canUndo={Boolean(lastAuditPrevLibrary)}
+          onApplySafeFixes={handleApplySafeAuditFixes}
+          onApplyIssueFix={handleApplySingleAuditFix}
+          onUndoLastFix={handleUndoAuditFix}
+          onOpenEntry={(entryId) => {
+            const found = library.find((x) => x.id === entryId);
+            if (found) setSelected(found);
+          }}
+          onClose={() => setAuditOpen(false)}
         />
       )}
       {ledgerStatus === "save-error" && <div className="ledger-sync-error" role="alert">
