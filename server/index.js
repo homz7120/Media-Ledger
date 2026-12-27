@@ -612,11 +612,15 @@ app.get("/api/news", async (req, res, next) => {
     res.json({ ...data, items: selectNews(data.items, type, req.query.comeback === "true") });
   } catch (error) { next(error); }
 });
+const MAX_READING_CACHE = 500;
 const readingCache = new Map();
 async function cachedReading(key, load) {
   const cached = readingCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
-  if (readingCache.size >= 100) readingCache.delete(readingCache.keys().next().value);
+  if (readingCache.size >= MAX_READING_CACHE && !readingCache.has(key)) {
+    const oldestKey = readingCache.keys().next().value;
+    if (oldestKey !== undefined) readingCache.delete(oldestKey);
+  }
   const entry = { expires: Date.now() + 60000, promise: load() };
   readingCache.set(key, entry);
   try { return await entry.promise; } catch (error) { readingCache.delete(key); throw error; }

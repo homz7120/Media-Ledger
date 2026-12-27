@@ -49,7 +49,16 @@ function extractFeedImage(entry) {
   return "";
 }
 
+const MAX_OG_IMAGE_CACHE = 500;
 const ogImageCache = new Map();
+
+function setOgImageCache(key, value) {
+  if (ogImageCache.size >= MAX_OG_IMAGE_CACHE && !ogImageCache.has(key)) {
+    const oldestKey = ogImageCache.keys().next().value;
+    if (oldestKey !== undefined) ogImageCache.delete(oldestKey);
+  }
+  ogImageCache.set(key, value);
+}
 
 async function fetchArticleOgImage(articleUrl) {
   const safe = safeLink(articleUrl);
@@ -64,7 +73,7 @@ async function fetchArticleOgImage(articleUrl) {
       }
     });
     if (!res.ok) {
-      ogImageCache.set(safe, "");
+      setOgImageCache(safe, "");
       return "";
     }
     const html = (await res.text()).slice(0, 80_000);
@@ -79,15 +88,15 @@ async function fetchArticleOgImage(articleUrl) {
       if (m?.[1]) {
         const imgUrl = safeLink(m[1].replace(/&amp;/g, "&"));
         if (imgUrl && !/avatar|icon|logo-small|1x1/i.test(imgUrl)) {
-          ogImageCache.set(safe, imgUrl);
+          setOgImageCache(safe, imgUrl);
           return imgUrl;
         }
       }
     }
-    ogImageCache.set(safe, "");
+    setOgImageCache(safe, "");
     return "";
   } catch {
-    ogImageCache.set(safe, "");
+    setOgImageCache(safe, "");
     return "";
   }
 }

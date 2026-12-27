@@ -100,7 +100,16 @@ export function isLocallyBlockedAdult(item) {
   return false;
 }
 
+const MAX_SAFETY_CACHE = 500;
 const safetyCache = new Map();
+
+function setSafetyCache(key, value) {
+  if (safetyCache.size >= MAX_SAFETY_CACHE && !safetyCache.has(key)) {
+    const oldestKey = safetyCache.keys().next().value;
+    if (oldestKey !== undefined) safetyCache.delete(oldestKey);
+  }
+  safetyCache.set(key, value);
+}
 
 const EXPLICIT_ADULT_TAGS = new Set([
   "hentai",
@@ -162,6 +171,7 @@ async function batchCheckAniList(titles) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 9000);
+      let retryAfterSec = 0;
       try {
         const res = await fetch("https://graphql.anilist.co", {
           method: "POST",
@@ -170,18 +180,20 @@ async function batchCheckAniList(titles) {
           signal: controller.signal
         });
         if (res.status === 429 && attempt === 0) {
-          const retryAfter = Math.min(Number(res.headers.get("retry-after") || 2), 4);
-          await sleep(retryAfter * 1000);
-          continue;
+          retryAfterSec = Math.min(Number(res.headers.get("retry-after") || 2), 4);
+        } else if (res.ok) {
+          payload = await res.json().catch(() => null);
         }
-        if (!res.ok) break;
-        payload = await res.json().catch(() => null);
-        break;
       } catch {
-        break;
+        // stop retrying on network/abort errors
       } finally {
         clearTimeout(timer);
       }
+      if (retryAfterSec > 0) {
+        await sleep(retryAfterSec * 1000);
+        continue;
+      }
+      break;
     }
 
     const data = payload?.data || {};
@@ -368,7 +380,7 @@ export async function filterSafeImportItems(items) {
         }
       }
 
-      safetyCache.set(key, {
+      setSafetyCache(key, {
         isAdult,
         isAnime,
         poster: al.poster || null,

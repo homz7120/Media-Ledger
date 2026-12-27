@@ -9,8 +9,8 @@
     "build": "vite build",
     "start": "node server/index.js",
     "sync": "node scripts/syncCatalog.js",
-    "check": "node --check server/index.js && node --check server/stremio.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js && node --check src/seasonAwareness.js && node --check src/crunchyrollImport.js && node --check src/externalIds.js && node --check src/stremioSync.js",
-    "lint": "node --check server/index.js",
+    "check": "eslint . && node --check server/index.js && node --check server/stremio.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js && node --check src/seasonAwareness.js && node --check src/crunchyrollImport.js && node --check src/externalIds.js && node --check src/stremioSync.js",
+    "lint": "eslint .",
     "test": "node --test src/*.test.js server/*.test.js"
   },
   "dependencies": {
@@ -24,8 +24,12 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.1",
     "vite": "^6.0.7"
   },
   "engines": {

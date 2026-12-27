@@ -197,7 +197,16 @@ export function extractStremioWatchedItems(rawLibrary) {
   return results;
 }
 
+const MAX_ANIME_CHECK_CACHE = 500;
 const animeCheckCache = new Map();
+
+function setAnimeCheckCache(key, value) {
+  if (animeCheckCache.size >= MAX_ANIME_CHECK_CACHE && !animeCheckCache.has(key)) {
+    const oldestKey = animeCheckCache.keys().next().value;
+    if (oldestKey !== undefined) animeCheckCache.delete(oldestKey);
+  }
+  animeCheckCache.set(key, value);
+}
 
 function normTitle(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
@@ -229,7 +238,7 @@ async function checkIsAnimeOnAniList(title) {
     const m = data?.data?.Media;
     if (!m) {
       const out = { isAnime: false, poster: null };
-      animeCheckCache.set(key, out);
+      setAnimeCheckCache(key, out);
       return out;
     }
     const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])]
@@ -237,7 +246,7 @@ async function checkIsAnimeOnAniList(title) {
       .map(normTitle);
     const matched = candidates.some((c) => c === key || (key.length >= 5 && (c.includes(key) || key.includes(c))));
     const out = { isAnime: matched, poster: matched ? (m.coverImage?.large || null) : null };
-    animeCheckCache.set(key, out);
+    setAnimeCheckCache(key, out);
     return out;
   } catch {
     return { isAnime: false, poster: null };

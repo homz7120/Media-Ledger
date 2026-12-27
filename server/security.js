@@ -1,4 +1,5 @@
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
