@@ -5,14 +5,14 @@
   "type": "module",
   "description": "A cross-media watchlist and release tracker for films, television and anime.",
   "scripts": {
-    "dev": "node server/index.js",
+    "dev": "tsx server/index.ts",
     "build": "vite build",
-    "start": "node server/index.js",
-    "sync": "node scripts/syncCatalog.js",
+    "start": "tsx server/index.ts",
+    "sync": "tsx scripts/syncCatalog.ts",
     "typecheck": "tsc --noEmit",
-    "check": "tsc --noEmit && eslint . && node --check server/index.js && node --check server/stremio.js && node --check server/db.js && node --check server/security.js && node --check server/externalMetadata.js && node --check server/syncEngine.js && node --check scripts/syncCatalog.js && node --check src/seasonAwareness.js && node --check src/crunchyrollImport.js && node --check src/externalIds.js && node --check src/stremioSync.js",
+    "check": "tsc --noEmit && eslint .",
     "lint": "eslint .",
-    "test": "node --test src/*.test.js server/*.test.js"
+    "test": "tsx --test src/*.test.ts server/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.31.0",
@@ -22,12 +22,14 @@
     "lucide-react": "^0.468.0",
     "pg": "^8.23.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/express": "^4.17.25",
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^18.3.33",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.3.4",

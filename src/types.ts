@@ -1,6 +1,11 @@
 // Core shared domain interfaces for Media-Ledger.
-// Derived from runtime shapes in externalIds.js, seasonAwareness.js,
-// stremioSync.js, crunchyrollImport.js, and mediaDetails.js.
+// Derived from runtime shapes in externalIds.ts, seasonAwareness.ts,
+// stremioSync.ts, crunchyrollImport.ts, mediaDetails.ts, and React views.
+
+export type FetchLike = (
+  input: string | URL | Request,
+  init?: RequestInit
+) => Promise<Response>;
 
 export type MediaType = "movie" | "tv" | "anime" | "manga" | "comic";
 
@@ -14,7 +19,7 @@ export type RemainingSeasonsStatus = "watching" | "planned";
 
 export type SeasonSource = "tmdb" | "anilist" | "";
 
-export type RatingSource = "IMDb" | "TMDB" | "MAL" | "TVmaze" | "AniList" | string;
+export type RatingSource = "IMDb" | "TMDB" | "MAL" | "TVmaze" | "AniList" | "AL" | string;
 
 export type DuplicateMatchReason = "id" | "title+year" | "title";
 
@@ -28,6 +33,8 @@ export type AutoGuessReason =
   | "anime-id"
   | "animation+ja"
   | "anime-genre";
+
+export type GenreLike = string | { name?: string };
 
 export interface ExternalIds {
   mal_id: string | null;
@@ -59,26 +66,40 @@ export interface RatingBadge {
   source: RatingSource;
 }
 
+export interface SynopsisSplitResult {
+  intro: string;
+  hasOfficialIntro: boolean;
+  isGeneratedIntro: boolean;
+  spoilerPlot: string;
+  hasExtendedSpoilers: boolean;
+  fullOverview: string;
+}
+
 export interface MediaEntry extends CanonicalExternalIds {
   id: string;
   title: string;
   name?: string;
   originalTitle?: string;
-  mediaType: MediaType;
-  category?: MediaType;
+  arabicTitle?: string;
+  keywords?: string[];
+  mediaType: MediaType | string;
+  category?: MediaType | string;
   userCorrectedType?: boolean;
   source?: string;
   provider?: string;
   sourceId?: string | number;
   year?: string;
-  releaseYear?: string | number;
+  releaseYear?: string | number | null;
   seasonYear?: number;
+  date?: string | null;
   startDate?: { year?: number | null };
-  rating?: number;
+  rating?: number | null;
   ratingSource?: RatingSource;
-  malScore?: number;
-  imdbRating?: number;
-  tmdbRating?: number;
+  malScore?: number | null;
+  imdbRating?: number | null;
+  tmdbRating?: number | null;
+  anilistRating?: number | null;
+  externalRating?: number | null;
   voteCount?: number;
   userScore?: number;
   trailer?: YouTubeTrailer | null;
@@ -88,39 +109,53 @@ export interface MediaEntry extends CanonicalExternalIds {
   deck?: string;
   description?: string;
   background?: string;
-  poster?: string;
-  backdrop?: string;
-  genres?: string[];
+  generatedIntro?: string;
+  generatedPlot?: string;
+  poster?: string | null;
+  backdrop?: string | null;
+  genres?: GenreLike[];
   themes?: string[];
   studios?: string[];
   authors?: string[];
   url?: string;
   malUrl?: string;
   status?: string;
-  runtime?: number | string;
+  airingStatus?: string | null;
+  translatedLanguages?: string[];
+  runtime?: number | string | null;
   network?: string;
   originalLanguage?: string;
   isAdult?: boolean;
-  watchStatus?: WatchStatus;
-  remainingSeasonsStatus?: RemainingSeasonsStatus;
+  watchStatus?: WatchStatus | string;
+  proposedStatus?: TriageProposedStatus | string;
+  remainingSeasonsStatus?: RemainingSeasonsStatus | string;
   currentSeason?: number;
+  season?: number;
   currentEpisode?: number;
+  episode?: number;
+  watchedCount?: number;
   totalEpisodes?: number;
-  episodes?: number;
-  volumes?: number;
-  seasons?: number;
+  episodes?: number | null;
+  volumes?: number | null;
+  seasons?: number | null;
   totalReleasedSeasons?: number;
   completedSeasons?: number;
   completedSeasonNumbers?: number[];
-  seasonSource?: SeasonSource;
+  seasonSource?: SeasonSource | string;
   hasExplicitProgress?: boolean;
   isAmbiguousWatched?: boolean;
+  lastWatched?: string | null;
+  sourcePlatform?: string;
   notes?: string;
   plannedNextRelease?: string | null;
   importBatchId?: string;
   addedAt?: string;
   updatedAt?: string;
   lastSyncedAt?: string;
+  matchPercent?: number;
+  reason?: string;
+  reasonEn?: string;
+  reasonAr?: string;
 }
 
 export interface CrossSourceDuplicateResult<T = MediaEntry> {
@@ -186,6 +221,14 @@ export interface AniListMediaNode {
   };
 }
 
+export interface AniListListEntryLike {
+  progress?: number | null;
+  score?: number | null;
+  listStatus?: string | null;
+  status?: string | null;
+  media?: AniListMediaNode | null;
+}
+
 export interface ReleasedSeasonResolution {
   totalReleasedSeasons: number;
   seasonSource: SeasonSource;
@@ -223,32 +266,36 @@ export interface StagingCandidate extends CanonicalExternalIds {
   originalTitle?: string;
   type?: MediaType | "series" | string;
   mediaType?: MediaType | "series" | string;
-  category?: MediaType;
+  category?: MediaType | string;
   poster?: string | null;
-  genres?: string[];
+  genres?: GenreLike[];
   originalLanguage?: string;
   original_language?: string;
   language?: string;
   lang?: string;
   year?: string;
+  releaseYear?: string | number | null;
   watchedCount?: number;
   season?: number;
   episode?: number;
+  currentSeason?: number;
+  currentEpisode?: number;
   totalEpisodes?: number;
   completedSeasons?: number;
   completedSeasonNumbers?: number[];
   totalReleasedSeasons?: number;
-  seasons?: number;
-  remainingSeasonsStatus?: RemainingSeasonsStatus;
-  proposedStatus?: TriageProposedStatus;
+  seasons?: number | null;
+  remainingSeasonsStatus?: RemainingSeasonsStatus | string;
+  proposedStatus?: TriageProposedStatus | string;
+  watchStatus?: WatchStatus | string;
   userScore?: number;
-  flaggedWatched?: boolean;
+  flaggedWatched?: boolean | number;
   timesWatched?: number;
   hasExplicitProgress?: boolean;
   isAmbiguousWatched?: boolean;
   isAmbiguous?: boolean;
   lastWatched?: string | null;
-  lastVideoId?: string;
+  lastVideoId?: string | null;
   sourcePlatform?: string;
 }
 
@@ -258,7 +305,8 @@ export interface StagedItemBase extends CanonicalExternalIds {
   stremioId: string;
   title: string;
   poster: string | null;
-  category: MediaType;
+  category: MediaType | string;
+  mediaType?: MediaType | string;
   year: string;
   userCorrectedType?: boolean;
   originalLanguage: string;
@@ -270,13 +318,16 @@ export interface StagedItemBase extends CanonicalExternalIds {
   genres: string[];
   season: number;
   episode: number;
+  currentSeason?: number;
+  currentEpisode?: number;
   totalEpisodes: number;
   completedSeasons: number;
   completedSeasonNumbers: number[];
   totalReleasedSeasons?: number;
   seasons?: number;
-  remainingSeasonsStatus: RemainingSeasonsStatus;
-  proposedStatus: TriageProposedStatus;
+  remainingSeasonsStatus: RemainingSeasonsStatus | string;
+  proposedStatus: TriageProposedStatus | string;
+  watchStatus?: WatchStatus | string;
   userScore: number;
   lastWatched: string | null;
   sourcePlatform: string;
@@ -286,6 +337,7 @@ export interface StagedItemBase extends CanonicalExternalIds {
 export interface StagedNewItem extends StagedItemBase {
   _kind?: "new";
   watchedCount: number;
+  id?: string;
 }
 
 export interface StagedUpdateItem extends StagedItemBase {
@@ -308,8 +360,8 @@ export interface StremioDiffResult {
 }
 
 export interface BatchTriagePatch {
-  category?: "anime" | "tv" | "movie";
-  proposedStatus?: TriageProposedStatus;
+  category?: "anime" | "tv" | "movie" | string;
+  proposedStatus?: TriageProposedStatus | string;
 }
 
 export interface UpdatedEntrySnapshot {
@@ -339,4 +391,233 @@ export interface UndoImportBatchResult {
 export interface ParsedPlatformImportResult {
   platform: string;
   items: MediaEntry[];
+}
+
+export interface EpisodeEntry {
+  season: number | string;
+  number: number | string;
+  [key: string]: unknown;
+}
+
+export interface AbsoluteEpisodeEntry extends EpisodeEntry {
+  absoluteNumber: number;
+}
+
+export interface SeasonEpisodeTotal {
+  season_number: number;
+  episode_count: number;
+}
+
+export interface WatchSlot {
+  id?: string;
+  label?: string;
+  startTime: string;
+  endTime: string;
+  mood?: string;
+  durationMinutes?: number;
+}
+
+export interface ActiveWatchSlot {
+  id: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  mood: string;
+}
+
+export interface RoutineTemplate {
+  id: string;
+  label: string;
+  routineText: string;
+  dailyBudgetMinutes: number;
+  slots: WatchSlot[];
+}
+
+export interface WatchAppointment {
+  id: string;
+  slotLabel: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  itemId: string;
+  title: string;
+  mediaType: string;
+  watchStatus: string;
+  episodesToWatch: number;
+  fromEpisode: number;
+  toEpisode: number;
+  nextEpisodeValue: number;
+  totalEpisodes: number;
+  amountLabel: string;
+  reason: string;
+}
+
+export interface WatchScheduleOptions {
+  library?: MediaEntry[];
+  routineText?: string;
+  slots?: WatchSlot[];
+  dailyBudgetMinutes?: number;
+  focusMode?: string;
+  preferredTypes?: string[];
+}
+
+export interface WatchScheduleResult {
+  appointments: WatchAppointment[];
+  totalScheduledMinutes: number;
+  dailyBudgetMinutes: number;
+  activeSlots: ActiveWatchSlot[];
+  candidatesCount: number;
+  markdown: string;
+}
+
+export interface CatalogMediaItem extends MediaEntry {
+  arabicTitle?: string;
+  keywords?: string[];
+  date?: string | null;
+  matchPercent?: number;
+  reason?: string;
+  reasonEn?: string;
+  reasonAr?: string;
+  externalRating?: number | null;
+  matchedGenres?: string[];
+  hasSimilarWatching?: boolean;
+  _sortScore?: number;
+  _tasteScore?: number;
+}
+
+export interface TasteFavoriteItem {
+  id: string;
+  title: string;
+  mediaType: string;
+  score: number;
+  currentEpisode: number;
+  genres: GenreLike[];
+  weight: number;
+}
+
+export interface UserTasteProfile {
+  totalItems: number;
+  topGenres: string[];
+  genreWeights: Map<string, number>;
+  topFormats: string[];
+  formatWeights: Map<string, number>;
+  favoriteTitles: TasteFavoriteItem[];
+  watchedSet: Set<string>;
+  dislikedSet: Set<string>;
+}
+
+export interface TasteScoreResult {
+  score: number;
+  matchPercent: number;
+  reason: string;
+}
+
+export interface LibraryAnomaly {
+  id: string;
+  title: string;
+  type: "missing_total" | "exceeds_total" | "should_be_completed" | "incomplete_counter";
+  detail: string;
+}
+
+export interface HealthStatusLike {
+  offline?: boolean;
+  tmdbConfigured?: boolean;
+  geminiConfigured?: boolean;
+  [key: string]: unknown;
+}
+
+export interface SystemMonitorReport {
+  totalTitles: number;
+  watchingCount: number;
+  plannedCount: number;
+  completedCount: number;
+  droppedCount: number;
+  episodesLogged: number;
+  anomaliesCount: number;
+  anomalies: LibraryAnomaly[];
+  activeNav: string;
+  lang: string;
+  searchTerm: string;
+  category: string;
+  apiStatus: "online" | "offline";
+  tmdbConfigured: boolean;
+  geminiConfigured: boolean;
+  healthScore: number;
+}
+
+export type AIAction =
+  | { type: "SET_LANGUAGE"; lang: Language }
+  | { type: "AUTO_FIX_LIBRARY" }
+  | {
+      type: "ADD_OR_UPDATE_ITEM";
+      item: CatalogMediaItem;
+      values: {
+        watchStatus: WatchStatus | string;
+        currentEpisode: number;
+        totalEpisodes: number;
+        userScore?: number;
+      };
+    }
+  | { type: "REMOVE_ITEM"; itemId: string; title: string }
+  | { type: "SEARCH"; query: string }
+  | { type: "NAVIGATE"; view: string };
+
+export interface AICommandContext {
+  library?: MediaEntry[];
+  pool?: CatalogMediaItem[];
+  liveRecs?: CatalogMediaItem[];
+  lang?: Language;
+  activeNav?: string;
+  searchTerm?: string;
+  health?: HealthStatusLike;
+}
+
+export interface AICommandResult {
+  actions: AIAction[];
+  reply: string;
+}
+
+export interface AuthUser {
+  sub: string;
+  email: string;
+  name: string;
+  isAdmin?: boolean;
+}
+
+export interface UserPreferences {
+  accent?: string;
+  density?: "cozy" | "compact" | "comfortable" | string;
+  defaultRuntimeAnime?: number;
+  defaultRuntimeTv?: number;
+  defaultRuntimeMovie?: number;
+  movieMins?: number;
+  tvMins?: number;
+  animeMins?: number;
+  mangaMins?: number;
+  [key: string]: unknown;
+}
+
+export interface HealthResponse {
+  ok?: boolean;
+  status?: string;
+  offline?: boolean;
+  version?: string;
+  dbMode?: string;
+  database?: {
+    mode?: string;
+    postgresConfigured?: boolean;
+    degraded?: boolean;
+  };
+  providers?: Record<string, boolean>;
+  tmdbConfigured?: boolean;
+  geminiConfigured?: boolean;
+  omdbConfigured?: boolean;
+  comicVineConfigured?: boolean;
+  anilistFallback?: boolean;
+  supabaseEnabled?: boolean;
+  adminConfigured?: boolean;
+  lastSyncAt?: string | null;
+  catalogCount?: number;
+  [key: string]: unknown;
 }

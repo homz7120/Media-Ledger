@@ -45,7 +45,7 @@ jobs:
           OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
           COMICVINE_API_KEY: ${{ secrets.COMICVINE_API_KEY }}
           SYNC_BATCH_SIZE: "20"
-        run: node scripts/syncCatalog.js
+        run: npm run sync
 
       - name: Upload catalog snapshot artifact
         if: always()
