@@ -1447,6 +1447,10 @@ export async function resolveExternalMetadata(
 
       const videos = asObj(tmdbDetails.videos).results;
       const epRunTime = Array.isArray(tmdbDetails.episode_run_time) ? tmdbDetails.episode_run_time[0] : undefined;
+      const releaseYear = String(tmdbDetails.release_date || tmdbDetails.first_air_date || "").slice(0, 4);
+      const origLang = tmdbDetails.original_language
+        ? String(tmdbDetails.original_language).trim().toLowerCase()
+        : "";
 
       Object.assign(enriched, {
         tmdb_id: String(tmdbId),
@@ -1460,6 +1464,9 @@ export async function resolveExternalMetadata(
         trailer: pickBestTMDBTrailer(Array.isArray(videos) ? videos : []),
         imdbId,
         ...(imdbId ? { imdb_id: String(imdbId).toLowerCase() } : {}),
+        ...(releaseYear && /^\d{4}$/.test(releaseYear) ? { year: releaseYear } : {}),
+        ...(origLang ? { originalLanguage: origLang } : {}),
+        ...(tmdbDetails.adult === true ? { isAdult: true } : {}),
         poster: tmdbDetails.poster_path ? `https://image.tmdb.org/t/p/w500${String(tmdbDetails.poster_path)}` : undefined,
         backdrop: tmdbDetails.backdrop_path ? `https://image.tmdb.org/t/p/w1280${String(tmdbDetails.backdrop_path)}` : undefined,
         genres: Array.isArray(tmdbDetails.genres)

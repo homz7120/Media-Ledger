@@ -23,6 +23,7 @@ import {
   extractStremioWatchedItems,
   fetchStremioWatchedLibrary,
   loginStremio,
+  runStremioEnrichmentPipeline,
   type StremioWatchedItem
 } from "./stremio.ts";
 import {
@@ -74,6 +75,7 @@ import type {
   CatalogMediaItem,
   MediaEntry,
   SeasonEpisodeTotal,
+  StremioIgnoredState,
   WatchAppointment,
   WatchSlot
 } from "../src/types.ts";
@@ -2506,8 +2508,53 @@ app.post("/api/stremio/library", async (req: Request, res: Response) => {
       }
       rawExtracted = await fetchStremioWatchedLibrary(authKey);
     }
-    const { safeItems, blockedCount } = await filterSafeImportItems(rawExtracted, { maxExternalChecks: 35 });
-    res.json({ items: safeItems, blockedCount, syncedAt: new Date().toISOString() });
+
+    const existingLibrary: MediaEntry[] | undefined = Array.isArray(req.body?.existingLibrary)
+      ? (req.body.existingLibrary as unknown[])
+          .filter((entry): entry is MediaEntry => {
+            if (!entry || typeof entry !== "object") return false;
+            const rec = entry as Record<string, unknown>;
+            return typeof rec.id === "string" && rec.id.trim() !== "" && typeof rec.title === "string";
+          })
+          .slice(0, 2000)
+      : undefined;
+
+    const rawIgnored = req.body?.ignored;
+    const ignored: StremioIgnoredState | undefined =
+      rawIgnored && typeof rawIgnored === "object"
+        ? {
+            newIds: Array.isArray((rawIgnored as Record<string, unknown>).newIds)
+              ? ((rawIgnored as Record<string, unknown>).newIds as unknown[]).map(String).slice(0, 5000)
+              : [],
+            updatesById:
+              (rawIgnored as Record<string, unknown>).updatesById &&
+              typeof (rawIgnored as Record<string, unknown>).updatesById === "object"
+                ? ((rawIgnored as Record<string, unknown>).updatesById as Record<string, number>)
+                : {},
+            stateById:
+              (rawIgnored as Record<string, unknown>).stateById &&
+              typeof (rawIgnored as Record<string, unknown>).stateById === "object"
+                ? ((rawIgnored as Record<string, unknown>).stateById as Record<string, string>)
+                : {}
+          }
+        : undefined;
+
+    const pipeline = await runStremioEnrichmentPipeline(rawExtracted, {
+      existingLibrary,
+      ignored,
+      tmdbRequest: hasTMDB ? tmdb : null,
+      hasTMDB,
+      omdbApiKey: OMDB_API_KEY,
+      cache: defaultMetadataCache
+    });
+
+    res.json({
+      items: pipeline.items,
+      blockedCount: pipeline.blockedCount,
+      unchangedCount: pipeline.unchangedCount,
+      pipelineStats: pipeline.stats,
+      syncedAt: new Date().toISOString()
+    });
   } catch (err) {
     res.status(502).json({ error: errMsg(err, "تعذر جلب مكتبة Stremio.") });
   }

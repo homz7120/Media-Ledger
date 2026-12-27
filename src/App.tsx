@@ -44,6 +44,7 @@ import {
   computeStremioDiffFingerprint,
   fetchStremioWatched,
   loadLastStremioBatch,
+  loadStremioIgnored,
   saveLastStremioBatch,
   STREMIO_AUTH_KEY_STORAGE,
   STREMIO_SEEN_FP_STORAGE,
@@ -954,10 +955,12 @@ function App() {
     const key = localStorage.getItem(STREMIO_AUTH_KEY_STORAGE);
     if (!key) return;
     let cancelled = false;
-    fetchStremioWatched(key)
-      .then(({ items: stremioItems }) => {
+    const ignored = loadStremioIgnored();
+    fetchStremioWatched(key, { library, ignored })
+      .then(({ items: stremioItems, unchangedCount = 0 }) => {
         if (cancelled) return;
-        const computed = buildMediaStremioDiff(stremioItems, library);
+        const computed = buildMediaStremioDiff(stremioItems, library, ignored);
+        computed.unchangedCount += unchangedCount;
         setStremioDiff(computed);
         const fp = computeStremioDiffFingerprint(computed);
         const lastSeenFp = localStorage.getItem(STREMIO_SEEN_FP_STORAGE) || "";
@@ -968,7 +971,6 @@ function App() {
       })
       .catch(() => {});
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudUser, cloudHydrated]);
 
   const handleApplyStremio = useCallback((
@@ -1140,7 +1142,6 @@ function App() {
       })
       .catch(() => {});
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [library, cloudUser, lang]);
 
   useEffect(() => {

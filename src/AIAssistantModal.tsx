@@ -226,7 +226,6 @@ export default function AIAssistantModal({
         focusMode,
         preferredTypes: [preferredType]
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 

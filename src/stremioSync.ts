@@ -24,6 +24,7 @@ import type {
   StagingCandidate,
   StremioDiffResult,
   StremioIgnoredState,
+  StremioPipelineStats,
   UndoImportBatchResult,
   UpdatedEntrySnapshot
 } from "./types.ts";
@@ -88,9 +89,65 @@ export async function stremioLogin(
   return { authKey: data.authKey || "", email: data.email || email.trim() };
 }
 
+export function toCompactLibrarySnapshot(library?: MediaEntry[]): MediaEntry[] | undefined {
+  if (!Array.isArray(library)) return undefined;
+  return library
+    .filter((entry): entry is MediaEntry => Boolean(entry && typeof entry === "object" && entry.id))
+    .slice(0, 2000)
+    .map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      ...(entry.originalTitle ? { originalTitle: entry.originalTitle } : {}),
+      ...(entry.year ? { year: entry.year } : {}),
+      mediaType: entry.mediaType,
+      ...(entry.category ? { category: entry.category } : {}),
+      ...(entry.userCorrectedType ? { userCorrectedType: true } : {}),
+      ...(entry.imdb_id ? { imdb_id: entry.imdb_id } : {}),
+      ...(entry.tmdb_id ? { tmdb_id: entry.tmdb_id } : {}),
+      ...(entry.anilist_id ? { anilist_id: entry.anilist_id } : {}),
+      ...(entry.mal_id ? { mal_id: entry.mal_id } : {}),
+      ...(entry.currentSeason !== undefined ? { currentSeason: entry.currentSeason } : {}),
+      ...(entry.currentEpisode !== undefined ? { currentEpisode: entry.currentEpisode } : {}),
+      ...(entry.totalEpisodes !== undefined ? { totalEpisodes: entry.totalEpisodes } : {}),
+      ...(Array.isArray(entry.completedSeasonNumbers)
+        ? { completedSeasonNumbers: entry.completedSeasonNumbers }
+        : {}),
+      ...(entry.totalReleasedSeasons !== undefined
+        ? { totalReleasedSeasons: entry.totalReleasedSeasons }
+        : {}),
+      ...(entry.seasons !== undefined ? { seasons: entry.seasons } : {}),
+      ...(entry.watchStatus ? { watchStatus: entry.watchStatus } : {}),
+      ...(entry.remainingSeasonsStatus
+        ? { remainingSeasonsStatus: entry.remainingSeasonsStatus }
+        : {}),
+      ...(entry.userScore !== undefined ? { userScore: entry.userScore } : {})
+    }));
+}
+
+export interface FetchStremioWatchedOptions {
+  library?: MediaEntry[];
+  ignored?: StremioIgnoredState;
+}
+
+export interface FetchStremioWatchedResult {
+  items: StagingCandidate[];
+  syncedAt: string;
+  unchangedCount: number;
+  blockedCount: number;
+  pipelineStats?: StremioPipelineStats;
+}
+
 export async function fetchStremioWatched(
-  authKey: string
-): Promise<{ items: StagingCandidate[]; syncedAt: string }> {
+  authKey: string,
+  options: FetchStremioWatchedOptions = {}
+): Promise<FetchStremioWatchedResult> {
+  const existingLibrary = toCompactLibrarySnapshot(options.library);
+  const ignored = options.ignored;
+  const extraPayload = {
+    ...(existingLibrary !== undefined ? { existingLibrary } : {}),
+    ...(ignored !== undefined ? { ignored } : {})
+  };
+
   try {
     const directRes = await fetch("https://api.strem.io/api/datastoreGet", {
       method: "POST",
@@ -114,16 +171,22 @@ export async function fetchStremioWatched(
       const parseRes = await fetch("/api/stremio/library", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawLibrary: directData.result })
+        body: JSON.stringify({ rawLibrary: directData.result, ...extraPayload })
       });
       const parsed = (await parseRes.json().catch(() => ({}))) as {
         items?: StagingCandidate[];
         syncedAt?: string;
+        unchangedCount?: number;
+        blockedCount?: number;
+        pipelineStats?: StremioPipelineStats;
       };
       if (parseRes.ok) {
         return {
           items: Array.isArray(parsed?.items) ? parsed.items : [],
-          syncedAt: typeof parsed?.syncedAt === "string" ? parsed.syncedAt : new Date().toISOString()
+          syncedAt: typeof parsed?.syncedAt === "string" ? parsed.syncedAt : new Date().toISOString(),
+          unchangedCount: Math.max(0, Number(parsed?.unchangedCount) || 0),
+          blockedCount: Math.max(0, Number(parsed?.blockedCount) || 0),
+          ...(parsed?.pipelineStats ? { pipelineStats: parsed.pipelineStats } : {})
         };
       }
     }
@@ -137,17 +200,23 @@ export async function fetchStremioWatched(
   const res = await fetch("/api/stremio/library", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ authKey: authKey.trim() })
+    body: JSON.stringify({ authKey: authKey.trim(), ...extraPayload })
   });
   const data = (await res.json().catch(() => ({}))) as {
     items?: StagingCandidate[];
     syncedAt?: string;
+    unchangedCount?: number;
+    blockedCount?: number;
+    pipelineStats?: StremioPipelineStats;
     error?: string;
   };
   if (!res.ok) throw new Error(data?.error || "تعذر جلب مكتبة Stremio.");
   return {
     items: Array.isArray(data?.items) ? data.items : [],
-    syncedAt: typeof data?.syncedAt === "string" ? data.syncedAt : new Date().toISOString()
+    syncedAt: typeof data?.syncedAt === "string" ? data.syncedAt : new Date().toISOString(),
+    unchangedCount: Math.max(0, Number(data?.unchangedCount) || 0),
+    blockedCount: Math.max(0, Number(data?.blockedCount) || 0),
+    ...(data?.pipelineStats ? { pipelineStats: data.pipelineStats } : {})
   };
 }
 
@@ -431,9 +500,44 @@ export function buildMediaStremioDiff(
           completedSeasons: mergedCompletedNums.length,
           completedSeasonNumbers: mergedCompletedNums,
           ...(mergedReleasedSeasons > 0 ? { totalReleasedSeasons: mergedReleasedSeasons, seasons: mergedReleasedSeasons } : {}),
+          ...(st.seasonSource || match.seasonSource
+            ? { seasonSource: String(st.seasonSource || match.seasonSource) }
+            : {}),
           remainingSeasonsStatus: String(st.remainingSeasonsStatus || match.remainingSeasonsStatus || "watching"),
           proposedStatus: seasonEval.effectiveStatus,
           userScore: Number(st.userScore || match.userScore || 0) || 0,
+          ...(st.rating !== undefined && st.rating !== null
+            ? { rating: st.rating }
+            : match.rating !== undefined && match.rating !== null
+              ? { rating: match.rating }
+              : {}),
+          ...(st.ratingSource || match.ratingSource
+            ? { ratingSource: String(st.ratingSource || match.ratingSource) }
+            : {}),
+          ...(st.imdbRating !== undefined && st.imdbRating !== null
+            ? { imdbRating: st.imdbRating }
+            : match.imdbRating !== undefined && match.imdbRating !== null
+              ? { imdbRating: match.imdbRating }
+              : {}),
+          ...(st.tmdbRating !== undefined && st.tmdbRating !== null
+            ? { tmdbRating: st.tmdbRating }
+            : match.tmdbRating !== undefined && match.tmdbRating !== null
+              ? { tmdbRating: match.tmdbRating }
+              : {}),
+          ...(st.anilistRating !== undefined && st.anilistRating !== null
+            ? { anilistRating: st.anilistRating }
+            : match.anilistRating !== undefined && match.anilistRating !== null
+              ? { anilistRating: match.anilistRating }
+              : {}),
+          ...(st.malScore !== undefined && st.malScore !== null
+            ? { malScore: st.malScore }
+            : match.malScore !== undefined && match.malScore !== null
+              ? { malScore: match.malScore }
+              : {}),
+          ...(st.overview || match.overview ? { overview: String(st.overview || match.overview) } : {}),
+          ...(st.airingStatus || match.airingStatus
+            ? { airingStatus: String(st.airingStatus || match.airingStatus) }
+            : {}),
           lastWatched: st.lastWatched || null,
           sourcePlatform: String(st.sourcePlatform || ""),
           matchedBy: dup?.matchedBy || "id",
@@ -488,9 +592,18 @@ export function buildMediaStremioDiff(
         completedSeasons: incomingCompletedNums.length,
         completedSeasonNumbers: incomingCompletedNums,
         ...(incomingReleasedSeasons > 0 ? { totalReleasedSeasons: incomingReleasedSeasons, seasons: incomingReleasedSeasons } : {}),
+        ...(st.seasonSource ? { seasonSource: String(st.seasonSource) } : {}),
         remainingSeasonsStatus: String(st.remainingSeasonsStatus || "watching"),
         proposedStatus: baseStatus,
         userScore: Number(st.userScore || 0) || 0,
+        ...(st.rating !== undefined && st.rating !== null ? { rating: st.rating } : {}),
+        ...(st.ratingSource ? { ratingSource: String(st.ratingSource) } : {}),
+        ...(st.imdbRating !== undefined && st.imdbRating !== null ? { imdbRating: st.imdbRating } : {}),
+        ...(st.tmdbRating !== undefined && st.tmdbRating !== null ? { tmdbRating: st.tmdbRating } : {}),
+        ...(st.anilistRating !== undefined && st.anilistRating !== null ? { anilistRating: st.anilistRating } : {}),
+        ...(st.malScore !== undefined && st.malScore !== null ? { malScore: st.malScore } : {}),
+        ...(st.overview ? { overview: String(st.overview) } : {}),
+        ...(st.airingStatus ? { airingStatus: String(st.airingStatus) } : {}),
         lastWatched: st.lastWatched || null,
         sourcePlatform: String(st.sourcePlatform || ""),
         stateSignature
@@ -665,6 +778,15 @@ export function commitStremioImportBatch(
         ...(Number(n.totalReleasedSeasons || n.seasons || 0) > 0
           ? { totalReleasedSeasons: Number(n.totalReleasedSeasons || n.seasons), seasons: Number(n.totalReleasedSeasons || n.seasons) }
           : {}),
+        ...(n.seasonSource ? { seasonSource: String(n.seasonSource) } : {}),
+        ...(n.rating !== undefined && n.rating !== null ? { rating: n.rating } : {}),
+        ...(n.ratingSource ? { ratingSource: String(n.ratingSource) } : {}),
+        ...(n.imdbRating !== undefined && n.imdbRating !== null ? { imdbRating: n.imdbRating } : {}),
+        ...(n.tmdbRating !== undefined && n.tmdbRating !== null ? { tmdbRating: n.tmdbRating } : {}),
+        ...(n.anilistRating !== undefined && n.anilistRating !== null ? { anilistRating: n.anilistRating } : {}),
+        ...(n.malScore !== undefined && n.malScore !== null ? { malScore: n.malScore } : {}),
+        ...(n.overview ? { overview: String(n.overview) } : {}),
+        ...(n.airingStatus ? { airingStatus: String(n.airingStatus) } : {}),
         userScore: Number(n.userScore || 0) || 0,
         importBatchId: batchId,
         updatedAt: now

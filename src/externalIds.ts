@@ -58,14 +58,14 @@ export function extractExternalIds(item: MediaLike | null | undefined = {}): Ext
 
   let mal_id = cleanDigits(item.mal_id);
   if (!mal_id) {
-    const m = idStr.match(/^(?:jikan|mal)-(\d+)$/i) || idStr.match(/^(?:jikan-manga|mal-manga):(\d+)$/i);
+    const m = idStr.match(/^(?:jikan|mal)[-:](\d+)$/i) || idStr.match(/^(?:jikan-manga|mal-manga):(\d+)$/i);
     if (m?.[1]) mal_id = m[1];
     else if ((prov === "jikan" || prov === "jikan-manga") && sourceDigits) mal_id = sourceDigits;
   }
 
   let tmdb_id = cleanDigits(item.tmdb_id);
   if (!tmdb_id) {
-    const m = idStr.match(/^tmdb-(?:movie|tv)-(\d+)$/i);
+    const m = idStr.match(/^tmdb(?:-(?:movie|tv)-|:)(\d+)$/i);
     if (m?.[1]) tmdb_id = m[1];
     else if (prov === "tmdb" && sourceDigits) tmdb_id = sourceDigits;
   }
@@ -268,6 +268,7 @@ const METADATA_FIELDS = [
   "malScore",
   "imdbRating",
   "tmdbRating",
+  "anilistRating",
   "voteCount",
   "trailer",
   "overview",
@@ -285,6 +286,7 @@ const METADATA_FIELDS = [
   "url",
   "malUrl",
   "status",
+  "airingStatus",
   "episodes",
   "volumes",
   "seasons",
@@ -319,7 +321,6 @@ export function mergeMediaRecord<T extends MediaLike = MediaEntry>(
   }
   if (merged.imdb_id) merged.imdbId = merged.imdb_id;
 
-  const aRec = a as Record<string, unknown>;
   const bRec = b as Record<string, unknown>;
   const mergedRec = merged as Record<string, unknown>;
 

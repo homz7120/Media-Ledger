@@ -22,6 +22,7 @@ import {
   clearStremioIgnored,
   fetchStremioWatched,
   ignoreStremioProposals,
+  loadStremioIgnored,
   STREMIO_AUTH_KEY_STORAGE,
   STREMIO_EMAIL_STORAGE,
   stremioLogin
@@ -128,8 +129,10 @@ export default function StremioCanvasModal({
     setLoading(true);
     setError("");
     try {
-      const { items } = await fetchStremioWatched(key);
-      const computed = buildMediaStremioDiff(items, library);
+      const ignored = loadStremioIgnored();
+      const { items, unchangedCount = 0 } = await fetchStremioWatched(key, { library, ignored });
+      const computed = buildMediaStremioDiff(items, library, ignored);
+      computed.unchangedCount += unchangedCount;
       setActiveSource("");
       setDiff(computed);
       setQueue(hydrateQueueItems(computed));

@@ -297,6 +297,33 @@ export interface StagingCandidate extends CanonicalExternalIds {
   lastWatched?: string | null;
   lastVideoId?: string | null;
   sourcePlatform?: string;
+  seasonSource?: SeasonSource | string;
+  rating?: number | null;
+  ratingSource?: RatingSource;
+  imdbRating?: number | null;
+  tmdbRating?: number | null;
+  anilistRating?: number | null;
+  malScore?: number | null;
+  overview?: string;
+  airingStatus?: string | null;
+  enrichmentSources?: string[];
+}
+
+export interface StremioPipelineStats {
+  extractedCount: number;
+  preFilteredUnchangedCount: number;
+  blockedLocalCount: number;
+  blockedExternalCount: number;
+  candidatesCount: number;
+  anilistCheckedCount: number;
+  anilistCacheHits: number;
+  anilistMatchedCount: number;
+  anilistErrors: number;
+  anilistRateLimited: boolean;
+  tmdbOmdbCheckedCount: number;
+  tmdbOmdbEnrichedCount: number;
+  tmdbOmdbErrors: number;
+  budgetExhausted: boolean;
 }
 
 export interface StagedItemBase extends CanonicalExternalIds {
@@ -325,10 +352,19 @@ export interface StagedItemBase extends CanonicalExternalIds {
   completedSeasonNumbers: number[];
   totalReleasedSeasons?: number;
   seasons?: number;
+  seasonSource?: SeasonSource | string;
   remainingSeasonsStatus: RemainingSeasonsStatus | string;
   proposedStatus: TriageProposedStatus | string;
   watchStatus?: WatchStatus | string;
   userScore: number;
+  rating?: number | null;
+  ratingSource?: RatingSource;
+  imdbRating?: number | null;
+  tmdbRating?: number | null;
+  anilistRating?: number | null;
+  malScore?: number | null;
+  overview?: string;
+  airingStatus?: string | null;
   lastWatched: string | null;
   sourcePlatform: string;
   stateSignature: string;

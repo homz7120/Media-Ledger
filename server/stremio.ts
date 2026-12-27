@@ -1,4 +1,13 @@
 import zlib from "node:zlib";
+import type { RatingSource, SeasonSource } from "../src/types.ts";
+import {
+  animeCheckCache,
+  clearAnimeCheckCache,
+  runStremioEnrichmentPipeline,
+  verifyCandidatesOnAniList
+} from "./stremioEnricher.ts";
+
+export { animeCheckCache, clearAnimeCheckCache, runStremioEnrichmentPipeline };
 
 const STREMIO_API_BASE = "https://api.strem.io/api";
 
@@ -18,7 +27,25 @@ export interface StremioWatchedItem {
   isAmbiguousWatched: boolean;
   lastWatched: string | null;
   lastVideoId: string | null;
-  [key: string]: unknown;
+  imdb_id?: string | null;
+  tmdb_id?: string | null;
+  anilist_id?: string | null;
+  mal_id?: string | null;
+  originalTitle?: string;
+  year?: string;
+  totalEpisodes?: number;
+  totalReleasedSeasons?: number;
+  seasons?: number;
+  seasonSource?: SeasonSource | string;
+  airingStatus?: string | null;
+  rating?: number | null;
+  ratingSource?: RatingSource;
+  imdbRating?: number | null;
+  tmdbRating?: number | null;
+  anilistRating?: number | null;
+  malScore?: number | null;
+  overview?: string;
+  enrichmentSources?: string[];
 }
 
 function countSetBits(buf: Buffer): number {
@@ -222,97 +249,10 @@ export function extractStremioWatchedItems(rawLibrary: unknown): StremioWatchedI
   return results;
 }
 
-interface AnimeCheckEntry {
-  isAnime: boolean;
-  poster: string | null;
-}
-
-const MAX_ANIME_CHECK_CACHE = 500;
-const animeCheckCache = new Map<string, AnimeCheckEntry>();
-
-function setAnimeCheckCache(key: string, value: AnimeCheckEntry): void {
-  if (animeCheckCache.size >= MAX_ANIME_CHECK_CACHE && !animeCheckCache.has(key)) {
-    const oldestKey = animeCheckCache.keys().next().value;
-    if (oldestKey !== undefined) animeCheckCache.delete(oldestKey);
-  }
-  animeCheckCache.set(key, value);
-}
-
-function normTitle(s: unknown): string {
-  return String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
-}
-
-async function checkIsAnimeOnAniList(title: string): Promise<AnimeCheckEntry> {
-  const key = normTitle(title);
-  if (!key) return { isAnime: false, poster: null };
-  const cached = animeCheckCache.get(key);
-  if (cached) return cached;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const gql = `query ($search: String) {
-      Media(search: $search, type: ANIME) {
-        title { romaji english native }
-        synonyms
-        coverImage { large }
-      }
-    }`;
-    const res = await fetch("https://graphql.anilist.co", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: gql, variables: { search: title } }),
-      signal: controller.signal
-    });
-    if (!res.ok) return { isAnime: false, poster: null };
-    const data = (await res.json()) as {
-      data?: {
-        Media?: {
-          title?: { romaji?: string; english?: string; native?: string };
-          synonyms?: string[];
-          coverImage?: { large?: string };
-        };
-      };
-    };
-    const m = data?.data?.Media;
-    if (!m) {
-      const out: AnimeCheckEntry = { isAnime: false, poster: null };
-      setAnimeCheckCache(key, out);
-      return out;
-    }
-    const candidates = [m.title?.english, m.title?.romaji, m.title?.native, ...(m.synonyms || [])]
-      .filter((v): v is string => Boolean(v))
-      .map(normTitle);
-    const matched = candidates.some((c) => c === key || (key.length >= 5 && (c.includes(key) || key.includes(c))));
-    const out: AnimeCheckEntry = { isAnime: matched, poster: matched ? (m.coverImage?.large || null) : null };
-    setAnimeCheckCache(key, out);
-    return out;
-  } catch {
-    return { isAnime: false, poster: null };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function enrichStremioAnimeTypes(items: StremioWatchedItem[]): Promise<StremioWatchedItem[]> {
   if (!Array.isArray(items) || items.length === 0) return items;
-  let checked = 0;
-  for (const item of items) {
-    if (item.type === "anime") continue;
-    const idLower = String(item.id || "").toLowerCase();
-    if (idLower.startsWith("kitsu:") || idLower.startsWith("mal:") || idLower.startsWith("anilist:")) {
-      item.type = "anime";
-      continue;
-    }
-    if (checked >= 25) break;
-    checked++;
-    const hit = await checkIsAnimeOnAniList(item.name);
-    if (hit.isAnime) {
-      item.type = "anime";
-      if (!item.poster && hit.poster) item.poster = hit.poster;
-    }
-  }
-  return items;
+  const { items: verified } = await verifyCandidatesOnAniList(items, { maxAniListItems: 25 });
+  return verified;
 }
 
 async function postStremio(endpoint: string, payload: Record<string, unknown>): Promise<Record<string, unknown> | unknown[] | undefined> {
