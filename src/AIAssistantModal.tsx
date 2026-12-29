@@ -22,6 +22,7 @@ import {
   extractSlotsFromRoutineText,
   getSlotDurationMinutes
 } from "./schedulePlanner.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 import type {
   MediaEntry,
   RoutineTemplate,
@@ -181,6 +182,7 @@ export default function AIAssistantModal({
   onApplyProgress,
   onClose
 }: AIAssistantModalProps) {
+  useModalBehavior(true, onClose);
   const savedRoutine = useMemo(() => loadSavedRoutine(), []);
   const defaultTemplate = ROUTINE_TEMPLATES[0];
 

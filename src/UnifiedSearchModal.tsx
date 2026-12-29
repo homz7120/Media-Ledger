@@ -11,6 +11,7 @@ import {
 import { extractExternalIds, findDuplicateEntry } from "./externalIds.ts";
 import { getRatingBadge } from "./mediaDetails.ts";
 import type { HealthResponse, Language, MediaEntry } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 interface ProviderCountInfo {
   id: string;
@@ -50,6 +51,7 @@ export default function UnifiedSearchModal({
   onOpenDetails,
   onClose
 }: UnifiedSearchModalProps) {
+  useModalBehavior(true, () => onClose?.());
   const isAr = lang === "ar";
   const [query, setQuery] = useState("");
   const [type, setType] = useState("all");
@@ -293,7 +295,7 @@ export default function UnifiedSearchModal({
                 <article className="unified-result-row" key={item.id}>
                   <div className="unified-result-poster">
                     {item.poster ? (
-                      <img src={item.poster} alt="" loading="lazy" />
+                      <img src={item.poster} alt="" width={54} height={78} loading="lazy" decoding="async" />
                     ) : (
                       <span>{(item.title || "?").slice(0, 1).toUpperCase()}</span>
                     )}

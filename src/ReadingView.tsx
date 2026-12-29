@@ -23,7 +23,7 @@ export interface ReadingViewProps {
   onNews: () => void;
 }
 
-export default function ReadingView({ type = "manga", lang, library, onOpen, onNews }: ReadingViewProps) {
+function ReadingViewInner({ type = "manga", lang, library, onOpen, onNews }: ReadingViewProps) {
   const isComic = type === "comic";
   const ar = lang === "ar";
   const [tab, setTab] = useState("catalog");
@@ -79,7 +79,7 @@ export default function ReadingView({ type = "manga", lang, library, onOpen, onN
           return <article className="reading-card" key={item.id}>
             <button type="button" className="reading-open" onClick={() => onOpen(item)}>
               <span className="reading-cover-wrap">
-                {item.poster ? <img src={item.poster} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <span className="reading-cover-placeholder"><BookOpen size={36} /></span>}
+                {item.poster ? <img src={item.poster} alt="" width={180} height={260} loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <span className="reading-cover-placeholder"><BookOpen size={36} /></span>}
                 {badge && <span className={`poster-rating ${badge.source ? `poster-rating-${badge.source.toLowerCase()}` : ""}`}><Star size={11} fill="currentColor" />{badge.source && <b className="poster-rating-src">{badge.source}</b>}<span>{badge.scoreText}</span></span>}
               </span>
               <h2>{item.title}</h2>
@@ -94,3 +94,5 @@ export default function ReadingView({ type = "manga", lang, library, onOpen, onN
     </>}
   </section>;
 }
+
+export default React.memo(ReadingViewInner);

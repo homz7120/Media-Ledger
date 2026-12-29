@@ -4,6 +4,7 @@ import {
   Palette, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Sliders, Trash2, Tv, Upload, X
 } from "lucide-react";
 import type { HealthResponse, Language, UserPreferences } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 export interface SyncStatsSnapshot {
   discoveredAdded?: number;
@@ -85,6 +86,7 @@ export default function SettingsModal({
   onClearLibrary,
   onClose
 }: SettingsModalProps) {
+  useModalBehavior(true, onClose);
   const isAr = lang === "ar";
   const [tab, setTab] = useState("appearance");
   const [confirmClear, setConfirmClear] = useState(false);

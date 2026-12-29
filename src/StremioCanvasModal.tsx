@@ -42,6 +42,7 @@ import type {
   StagedUpdateItem,
   StremioDiffResult
 } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 type HydratedUpdateItem = StagedUpdateItem & { _kind: "update"; _key: string };
 type HydratedNewItem = StagedNewItem & { _kind: "new"; _key: string };
@@ -103,6 +104,7 @@ export default function StremioCanvasModal({
   onOpenPlatformImport,
   onClose
 }: StremioCanvasModalProps) {
+  useModalBehavior(true, onClose);
   const isAr = lang === "ar";
   const [authKey, setAuthKey] = useState(() => localStorage.getItem(STREMIO_AUTH_KEY_STORAGE) || "");
   const [emailSaved, setEmailSaved] = useState(() => localStorage.getItem(STREMIO_EMAIL_STORAGE) || "");
@@ -721,7 +723,7 @@ export default function StremioCanvasModal({
                           aria-label={item.title}
                         />
                         {item.poster && (
-                          <img src={item.poster} alt="" style={{ width: "38px", height: "54px", objectFit: "cover", borderRadius: "7px", flexShrink: 0 }} />
+                          <img src={item.poster} alt="" width={38} height={54} loading="lazy" decoding="async" style={{ width: "38px", height: "54px", objectFit: "cover", borderRadius: "7px", flexShrink: 0 }} />
                         )}
                         <div style={{ flex: 1, minWidth: 0, display: "grid", gap: "4px" }}>
                           <div style={{ fontWeight: 700, fontSize: "0.88rem", lineHeight: 1.3 }}>

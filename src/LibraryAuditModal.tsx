@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { LibraryAuditIssue, LibraryAuditReport } from "./libraryAudit.ts";
 import type { Language } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 export interface LibraryAuditModalProps {
   report: LibraryAuditReport;
@@ -34,6 +35,7 @@ export default function LibraryAuditModal({
   onOpenEntry,
   onClose
 }: LibraryAuditModalProps) {
+  useModalBehavior(true, onClose);
   const isAr = lang === "ar";
   const [filter, setFilter] = useState<AuditFilter>("all");
 

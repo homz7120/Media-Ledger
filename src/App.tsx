@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react";
 import {
-  Activity, BarChart3, BookmarkPlus, BookMarked, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Activity, ArrowUp, BarChart3, BookmarkPlus, BookMarked, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   Clapperboard, Clock3, Cloud, Compass, Download, Eye, EyeOff, Film, Flame, Github, Globe, HelpCircle,
   History, Home, Info, Layers3, ListVideo, LoaderCircle, Menu, MoreVertical,
   Play, Plus, PlusCircle, RefreshCw, Search, Settings2, Sparkles, Star, ThumbsDown, ThumbsUp, Tv, X, CheckCheck, Youtube,
@@ -8,6 +8,7 @@ import {
   Telescope, CalendarClock, ShieldCheck, Bookmark, MonitorPlay, WandSparkles, Wrench, type LucideIcon
 } from "lucide-react";
 import "./styles.css";
+import { useModalBehavior } from "./useModalBehavior.ts";
 import AIAssistantModal from "./AIAssistantModal.tsx";
 import AIChatDrawer from "./AIChatDrawer.tsx";
 import CloudSaveModal from "./CloudSaveModal.tsx";
@@ -145,7 +146,7 @@ interface PosterProps {
   lang?: Language | string;
 }
 
-function Poster({ item, className = "", onClick, compact = false, lang = "en" }: PosterProps) {
+const Poster = React.memo(function Poster({ item, className = "", onClick, compact = false, lang = "en" }: PosterProps) {
   const [failed, setFailed] = useState(false);
   const title = item?.title || "Unknown title";
   const first = title.slice(0, 1).toUpperCase();
@@ -163,7 +164,7 @@ function Poster({ item, className = "", onClick, compact = false, lang = "en" }:
   const badge = getRatingBadge(item);
   return (
     <button className={`poster ${compact ? "poster-compact" : ""} ${className}`} onClick={onClick} aria-label={`Open ${title}`} type="button">
-      {!failed && item?.poster ? <img src={item.poster} alt="" loading="lazy" onError={() => setFailed(true)} /> : (
+      {!failed && item?.poster ? <img src={item.poster} alt="" width={200} height={272} loading="lazy" decoding="async" onError={() => setFailed(true)} /> : (
         <span className={`poster-fallback poster-${item?.mediaType || "tv"}`}>
           <Clapperboard size={30} strokeWidth={1.1} />
           <b>{first}</b>
@@ -180,14 +181,14 @@ function Poster({ item, className = "", onClick, compact = false, lang = "en" }:
       )}
     </button>
   );
-}
+});
 
 interface MediaCardProps {
   item: CatalogMediaItem;
   libraryEntry?: MediaEntry;
   onOpen: (item: MediaEntry) => void;
   onToggleSave: (item: MediaEntry) => void;
-  onQuickProgress?: (item: MediaEntry, entry: MediaEntry) => void;
+  onQuickProgress?: (item: MediaEntry, entry: MediaEntry, delta?: number) => void;
   onInterested?: (item: MediaEntry) => void;
   onNotInterested?: (item: MediaEntry) => void;
   featured?: boolean;
@@ -195,7 +196,7 @@ interface MediaCardProps {
   recommendation?: boolean;
 }
 
-function MediaCard({
+const MediaCard = React.memo(function MediaCard({
   item,
   libraryEntry,
   onOpen,
@@ -353,20 +354,33 @@ function MediaCard({
               ? `ح ${libraryEntry.currentEpisode || 0}${Number(item.episodes || libraryEntry.totalEpisodes) > 0 ? ` / ${Number(item.episodes || libraryEntry.totalEpisodes)}` : ""}`
               : `Ep ${libraryEntry.currentEpisode || 0}${Number(item.episodes || libraryEntry.totalEpisodes) > 0 ? ` / ${Number(item.episodes || libraryEntry.totalEpisodes)}` : ""}`}
           </span>
-          <button
-            type="button"
-            className="card-quick-ep-btn"
-            aria-label={isAr ? `زيادة حلقة ${item.title}` : `Increment episode for ${item.title}`}
-            title={isAr ? "تسجيل الحلقة التالية" : "Log next episode"}
-            onClick={(e) => { e.stopPropagation(); onQuickProgress(item, libraryEntry); }}
-          >
-            +1
-          </button>
+          <div className="card-quick-ep-actions">
+            {Number(libraryEntry.currentEpisode || 0) > 0 && (
+              <button
+                type="button"
+                className="card-quick-ep-btn card-quick-ep-undo"
+                aria-label={isAr ? `إنقاص حلقة ${item.title}` : `Decrement episode for ${item.title}`}
+                title={isAr ? "تراجع عن حلقة (-1)" : "Undo episode (-1)"}
+                onClick={(e) => { e.stopPropagation(); onQuickProgress(item, libraryEntry, -1); }}
+              >
+                -1
+              </button>
+            )}
+            <button
+              type="button"
+              className="card-quick-ep-btn"
+              aria-label={isAr ? `زيادة حلقة ${item.title}` : `Increment episode for ${item.title}`}
+              title={isAr ? "تسجيل الحلقة التالية" : "Log next episode"}
+              onClick={(e) => { e.stopPropagation(); onQuickProgress(item, libraryEntry, 1); }}
+            >
+              +1
+            </button>
+          </div>
         </div>
       )}
     </article>
   );
-}
+});
 
 interface SectionTitleProps {
   eyebrow?: string;
@@ -403,6 +417,7 @@ interface DetailModalProps {
 }
 
 function DetailModal({ item, entry, onClose, onSave, onRemove, onProgress, lang = "en" }: DetailModalProps) {
+  useModalBehavior(true, onClose);
   const [details, setDetails] = useState<MediaEntry>(item);
   const [episodes, setEpisodes] = useState<EpisodeRow[]>([]);
   const [episodesLoading, setEpisodesLoading] = useState(false);
@@ -964,6 +979,49 @@ function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [cloudSupabase, setCloudSupabase] = useState(false);
   const [cloudError, setCloudError] = useState("");
+  const globalSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const librarySearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const deferredLibraryQuery = useDeferredValue(libraryQuery);
+
+  const anyModalOpen = Boolean(
+    selected ||
+    settingsOpen ||
+    assistantOpen ||
+    aiChatOpen ||
+    cloudOpen ||
+    importOpen ||
+    stremioOpen ||
+    auditOpen ||
+    unifiedSearchOpen ||
+    tourOpen
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || anyModalOpen) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+      const inputEl = activeNav === "library" && librarySearchInputRef.current
+        ? librarySearchInputRef.current
+        : globalSearchInputRef.current;
+      if (!inputEl) return;
+      event.preventDefault();
+      inputEl.focus();
+      inputEl.select();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [activeNav, anyModalOpen]);
+
+  useEffect(() => {
+    const onScroll = () => setShowBackToTop(window.scrollY > 480);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   useEffect(() => {
     fetch("/api/auth/config", { credentials: "same-origin" })
@@ -1180,11 +1238,12 @@ function App() {
     setToast(lang === "ar" ? "تم التراجع عن آخر تصحيح للمكتبة" : "Reverted last audit fixes");
   }, [lastAuditPrevLibrary, lang, setLibrary]);
 
-  const handleQuickProgress = useCallback((item: MediaEntry, entry: MediaEntry) => {
+  const handleQuickProgress = useCallback((item: MediaEntry, entry: MediaEntry, delta = 1) => {
     const total = Math.max(0, Number(item.episodes || entry.totalEpisodes || entry.episodes || 0) || 0);
-    const nextEp = Math.max(0, Number(entry.currentEpisode || 0) || 0) + 1;
+    const current = Math.max(0, Number(entry.currentEpisode || 0) || 0);
+    const nextEp = Math.max(0, current + delta);
     const clampedEp = total > 0 ? Math.min(total, nextEp) : nextEp;
-    const nextRawStatus = total > 0 && clampedEp >= total ? "completed" : "watching";
+    const nextRawStatus = delta > 0 && total > 0 && clampedEp >= total ? "completed" : "watching";
     const enforced = enforceSeasonAwareStatus({
       ...entry,
       watchStatus: nextRawStatus,
@@ -1666,14 +1725,14 @@ function App() {
     if (category !== "all") {
       result = result.filter((item) => item.mediaType === category);
     }
-    if (searchTerm) {
-      const smartMatches = searchMediaItems(result, searchTerm, category);
+    if (deferredSearchTerm) {
+      const smartMatches = searchMediaItems(result, deferredSearchTerm, category);
       const seen = new Set(smartMatches.map((x) => x.id));
       const extras = result.filter((x) => !seen.has(x.id));
-      return rankSearchResultsForUser([...smartMatches, ...extras], searchTerm, library, notInterestedIds);
+      return rankSearchResultsForUser([...smartMatches, ...extras], deferredSearchTerm, library, notInterestedIds);
     }
     return rankSearchResultsForUser(result, "", library, notInterestedIds);
-  }, [items, category, searchTerm, library, notInterestedIds]);
+  }, [items, category, deferredSearchTerm, library, notInterestedIds]);
 
   const notInterestedSet = useMemo(() => new Set(notInterestedIds), [notInterestedIds]);
 
@@ -1731,8 +1790,8 @@ function App() {
         (item.genres || []).some((g) => (typeof g === "string" ? g : String(g?.name || "")).trim().toLowerCase() === libraryGenre.toLowerCase())
       );
     }
-    if (libraryQuery.trim()) {
-      result = searchMediaItems(result, libraryQuery.trim(), libraryType).filter((x) =>
+    if (deferredLibraryQuery.trim()) {
+      result = searchMediaItems(result, deferredLibraryQuery.trim(), libraryType).filter((x) =>
         library.some((l) => l.id === x.id)
       );
     }
@@ -1743,7 +1802,7 @@ function App() {
       return new Date(b.updatedAt || b.addedAt || 0).getTime() - new Date(a.updatedAt || a.addedAt || 0).getTime();
     });
     return result;
-  }, [library, libraryStatus, libraryType, libraryGenre, libraryQuery, sortBy]);
+  }, [library, libraryStatus, libraryType, libraryGenre, deferredLibraryQuery, sortBy]);
 
   const stats = useMemo(() => ({
     total: library.length,
@@ -1791,7 +1850,13 @@ function App() {
       .slice(0, 5);
   }, [schedule, personalPremieres, library, upcomingMode]);
   const heroItem = useMemo(() => items.find((item) => item.backdrop && item.overview) || items.find((item) => item.overview) || library[0] || DEMO_ITEMS[0], [items, library]);
-  const goTo = (view: string) => { if (view === "news") setNewsInitialType("all"); setActiveNav(view); setMobileMenu(false); if (view === "discover" && !searchTerm) setCategory("all"); };
+  const goTo = useCallback((view: string) => {
+    if (view === "news") setNewsInitialType("all");
+    setActiveNav(view);
+    setMobileMenu(false);
+    if (view === "discover" && !searchTerm) setCategory("all");
+  }, [searchTerm]);
+  const handleGoDiscover = useCallback(() => goTo("discover"), [goTo]);
   const onSearch = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); executeSearch(query); };
 
   const exportLibrary = () => {
@@ -1992,12 +2057,24 @@ function App() {
             <form className="global-search" onSubmit={onSearch}>
               <Search size={17} />
               <input
+                ref={globalSearchInputRef}
                 value={query}
                 onChange={(e) => {
                   const val = e.target.value;
                   setQuery(val);
                   if (!val.trim() && searchTerm) {
                     executeSearch("");
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (query || searchTerm) {
+                      setQuery("");
+                      executeSearch("");
+                    } else {
+                      e.currentTarget.blur();
+                    }
                   }
                 }}
                 placeholder={t(lang, "searchPlaceholder")}
@@ -2311,7 +2388,26 @@ function App() {
             </div>
             <div className="library-summary-strip"><div><Layers3 size={17} /><b>{stats.total}</b><span>titles</span></div><i /><div><Film size={17} /><b>{stats.movies}</b><span>films</span></div><i /><div><Tv size={17} /><b>{stats.tv}</b><span>series</span></div><i /><div><Sparkles size={17} /><b>{stats.anime}</b><span>anime</span></div><i /><div><History size={17} /><b>{stats.episodes}</b><span>episodes logged</span></div></div>
             <div className="library-toolbar">
-              <div className="library-search"><Search size={16} /><input value={libraryQuery} onChange={(e) => setLibraryQuery(e.target.value)} placeholder={t(lang, "findInLibrary")} aria-label="Find in library" /></div>
+              <div className="library-search">
+                <Search size={16} />
+                <input
+                  ref={librarySearchInputRef}
+                  value={libraryQuery}
+                  onChange={(e) => setLibraryQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      if (libraryQuery) {
+                        setLibraryQuery("");
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }
+                  }}
+                  placeholder={t(lang, "findInLibrary")}
+                  aria-label="Find in library"
+                />
+              </div>
               <div className="toolbar-selects">
                 <label className="sr-only" htmlFor="library-type">Media type</label>
                 <select id="library-type" value={libraryType} onChange={(e) => setLibraryType(e.target.value)}>
@@ -2373,7 +2469,7 @@ function App() {
               lang={lang}
               prefs={prefs}
               onOpenItem={(item) => setSelected(item)}
-              onGoDiscover={() => goTo("discover")}
+              onGoDiscover={handleGoDiscover}
             />
           )}
 
@@ -2410,7 +2506,7 @@ function App() {
               <button className="button button-secondary" type="button" onClick={loadSchedule} disabled={scheduleLoading}><RotateCcw size={14} className={scheduleLoading ? "spin" : ""} /> {t(lang, "refreshBtn")}</button>
             </div>
             <div className="schedule-date-range"><div><p className="eyebrow">YOUR WEEK AT A GLANCE</p><h2>{dateLabel(scheduleDate)} <span>—</span> {dateLabel(new Date(new Date(`${scheduleDate}T12:00:00Z`).getTime() + 6 * 86400000).toISOString().slice(0, 10))}</h2></div><span>{schedule.length} episodes listed</span></div>
-            {scheduleLoading ? <div className="loading-row"><LoaderCircle size={18} className="spin" /> Pulling episode schedules…</div> : schedule.length ? <div className="schedule-list">{Object.entries(schedule.reduce<Record<string, ScheduleItem[]>>((groups, episode) => { const d = episode.date || ""; if (d) (groups[d] ||= []).push(episode); return groups; }, {})).map(([date, episodes]) => <section className="schedule-day" key={date}><div className="schedule-day-heading"><div className="schedule-day-number"><b>{new Date(`${date}T12:00:00`).getDate()}</b><span>{new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" })}</span></div><div><h3>{dateLabel(date, { weekday: "long", month: "long", day: "numeric" })}</h3><p>{episodes.length} episode{episodes.length !== 1 ? "s" : ""} scheduled</p></div></div><div className="schedule-episodes">{episodes.map((episode, idx) => <button className="schedule-episode" type="button" key={episode.id ? `${episode.id}-${idx}` : idx} onClick={() => { const found = items.find((item) => item.title === episode.title); if (found) setSelected(found); else setToast(`Open “${episode.title}” in Discover for more details.`); }}><div className="schedule-thumb">{episode.poster ? <img src={episode.poster} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : <Tv size={20} />}</div><div className="schedule-episode-copy"><b>{episode.title}</b><span>{episode.episodeTitle}</span><small>{episode.network || "Network not listed"}{episode.season && episode.episode ? ` · S${episode.season} E${episode.episode}` : ""}</small></div><span className="schedule-time">{episode.time || "Time TBA"}</span><ChevronRight size={16} /></button>)}</div></section>)}</div> : <EmptyState icon={CalendarDays} title="No scheduled episodes found" text="TVmaze may not list episodes for these dates or this region. Try another country or week." action="Refresh calendar" onAction={loadSchedule} />}
+            {scheduleLoading ? <div className="loading-row"><LoaderCircle size={18} className="spin" /> Pulling episode schedules…</div> : schedule.length ? <div className="schedule-list">{Object.entries(schedule.reduce<Record<string, ScheduleItem[]>>((groups, episode) => { const d = episode.date || ""; if (d) (groups[d] ||= []).push(episode); return groups; }, {})).map(([date, episodes]) => <section className="schedule-day" key={date}><div className="schedule-day-heading"><div className="schedule-day-number"><b>{new Date(`${date}T12:00:00`).getDate()}</b><span>{new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" })}</span></div><div><h3>{dateLabel(date, { weekday: "long", month: "long", day: "numeric" })}</h3><p>{episodes.length} episode{episodes.length !== 1 ? "s" : ""} scheduled</p></div></div><div className="schedule-episodes">{episodes.map((episode, idx) => <button className="schedule-episode" type="button" key={episode.id ? `${episode.id}-${idx}` : idx} onClick={() => { const found = items.find((item) => item.title === episode.title); if (found) setSelected(found); else setToast(`Open “${episode.title}” in Discover for more details.`); }}><div className="schedule-thumb">{episode.poster ? <img src={episode.poster} alt="" width={38} height={48} loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : <Tv size={20} />}</div><div className="schedule-episode-copy"><b>{episode.title}</b><span>{episode.episodeTitle}</span><small>{episode.network || "Network not listed"}{episode.season && episode.episode ? ` · S${episode.season} E${episode.episode}` : ""}</small></div><span className="schedule-time">{episode.time || "Time TBA"}</span><ChevronRight size={16} /></button>)}</div></section>)}</div> : <EmptyState icon={CalendarDays} title="No scheduled episodes found" text="TVmaze may not list episodes for these dates or this region. Try another country or week." action="Refresh calendar" onAction={loadSchedule} />}
             <div className="provider-disclaimer"><Info size={14} /><span>The calendar uses TVmaze's public schedule API; broadcast times and regional availability can change.</span><a href="https://www.tvmaze.com/api" target="_blank" rel="noreferrer">TVmaze API docs <ExternalLink size={12} /></a></div>
           </div>}
 
@@ -2427,6 +2523,21 @@ function App() {
         <Bot size={19} />
         <span>{t(lang, "aiChatButton")}</span>
       </button>
+
+      {showBackToTop && (
+        <button
+          type="button"
+          className="back-to-top-btn"
+          aria-label={lang === "ar" ? "العودة للأعلى" : "Back to top"}
+          title={lang === "ar" ? "العودة للأعلى" : "Back to top"}
+          onClick={() => {
+            const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+            window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+          }}
+        >
+          <ArrowUp size={18} />
+        </button>
+      )}
 
       {selected && <DetailModal key={selected.id} item={selected} entry={getLibraryEntry(selected)} onClose={() => setSelected(null)} onSave={addOrUpdate} onRemove={removeItem} onProgress={updateProgress} lang={lang} />}
       {settingsOpen && (

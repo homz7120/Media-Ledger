@@ -149,7 +149,7 @@ export interface YouTubeViewProps {
   library: MediaEntry[];
 }
 
-export default function YouTubeView({ lang, library }: YouTubeViewProps) {
+function YouTubeViewInner({ lang, library }: YouTubeViewProps) {
   const isAr = lang === "ar";
   const [ytStats, setYtStats] = useState<YouTubeStats | null>(() => loadYouTubeStats());
   const [channelInput, setChannelInput] = useState("");
@@ -434,3 +434,5 @@ export default function YouTubeView({ lang, library }: YouTubeViewProps) {
     </div>
   );
 }
+
+export default React.memo(YouTubeViewInner);

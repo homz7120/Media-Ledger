@@ -15,6 +15,7 @@ import {
 import { buildSystemMonitorReport, parseLocalAICommand } from "./aiController.ts";
 import { buildUserTasteProfile } from "./tasteProfile.ts";
 import type { AIAction, CatalogMediaItem, HealthStatusLike, Language, MediaEntry } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 interface ChatMessage {
   id: string;
@@ -59,6 +60,7 @@ export default function AIChatDrawer({
   health = {},
   onExecuteActions
 }: AIChatDrawerProps) {
+  useModalBehavior(open, onClose);
   const isAr = lang === "ar";
   const resolvedLang: Language = isAr ? "ar" : "en";
   const [input, setInput] = useState("");

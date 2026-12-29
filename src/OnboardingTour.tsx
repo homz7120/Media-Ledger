@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { BarChart3, Bot, Check, ChevronLeft, ChevronRight, Compass, Sparkles, Upload, X, type LucideIcon } from "lucide-react";
 import type { Language } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 interface TourStep {
   icon: LucideIcon;
@@ -70,6 +71,7 @@ export interface OnboardingTourProps {
 }
 
 export default function OnboardingTour({ lang, onClose }: OnboardingTourProps) {
+  useModalBehavior(true, onClose);
   const isAr = lang === "ar";
   const steps = isAr ? STEPS_AR : STEPS_EN;
   const [index, setIndex] = useState(0);

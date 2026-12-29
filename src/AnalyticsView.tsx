@@ -11,7 +11,7 @@ export interface AnalyticsViewProps {
   onGoDiscover: () => void;
 }
 
-export default function AnalyticsView({ library, lang, prefs, onOpenItem, onGoDiscover }: AnalyticsViewProps) {
+function AnalyticsViewInner({ library, lang, prefs, onOpenItem, onGoDiscover }: AnalyticsViewProps) {
   const isAr = lang === "ar";
   const ytStats = useMemo(() => loadYouTubeStats(), []);
 
@@ -310,3 +310,5 @@ export default function AnalyticsView({ library, lang, prefs, onOpenItem, onGoDi
     </div>
   );
 }
+
+export default React.memo(AnalyticsViewInner);

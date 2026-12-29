@@ -1,6 +1,7 @@
 import React, { useState, type FormEvent } from "react";
 import { Cloud, CheckCircle2, Loader2, LogOut, Mail, Lock, X } from "lucide-react";
 import type { CloudAuthController } from "./PublicAuthGate.tsx";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 export interface CloudSaveModalProps {
   auth: CloudAuthController;
@@ -8,6 +9,7 @@ export interface CloudSaveModalProps {
 }
 
 export default function CloudSaveModal({ auth, onClose }: CloudSaveModalProps) {
+  useModalBehavior(true, onClose);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);

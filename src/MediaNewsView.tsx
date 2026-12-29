@@ -41,7 +41,7 @@ export interface MediaNewsViewProps {
   initialType?: string;
 }
 
-export default function MediaNewsView({ lang, library, initialType = "all" }: MediaNewsViewProps) {
+function MediaNewsViewInner({ lang, library, initialType = "all" }: MediaNewsViewProps) {
   const ar = lang === "ar";
   const [type, setType] = useState(initialType);
   const [comeback, setComeback] = useState(false);
@@ -95,7 +95,10 @@ export default function MediaNewsView({ lang, library, initialType = "all" }: Me
             <img
               src={item.image}
               alt={item.title}
+              width={640}
+              height={360}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={(e) => { if (e.currentTarget.parentElement) e.currentTarget.parentElement.style.display = "none"; }}
               style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
@@ -111,3 +114,5 @@ export default function MediaNewsView({ lang, library, initialType = "all" }: Me
     </>}
   </section>;
 }
+
+export default React.memo(MediaNewsViewInner);

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { parseCrunchyrollOrPlatformFile } from "./crunchyrollImport.ts";
 import type { Language, MediaEntry } from "./types.ts";
+import { useModalBehavior } from "./useModalBehavior.ts";
 
 const ANILIST_USER_KEY = "media_ledger_anilist_username_v1";
 const MAL_USER_KEY = "media_ledger_mal_username_v1";
@@ -46,6 +47,7 @@ export default function PlatformImportModal({
   onOpenLiveSearch,
   onClose
 }: PlatformImportModalProps) {
+  useModalBehavior(true, onClose);
   const isAr = lang === "ar";
   const [tab, setTab] = useState("crunchyroll"); // "crunchyroll" | "anilist" | "files"
   const [syncProvider, setSyncProvider] = useState("anilist"); // "anilist" | "mal"
